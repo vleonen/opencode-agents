@@ -56,6 +56,17 @@ check_files() { # check_files <service>
   else
     bad "$svc AGENTS.md agent-roles guidance"
   fi
+  # The planner wake contract must survive a real install on both runtimes.
+  if $COMPOSE exec -T "$svc" grep -q 'PLANNER-STATUS: WAIT | CONTINUE | COMPLETE | BLOCKED' /root/.config/opencode/agent/planner.md 2>/dev/null; then
+    ok "$svc planner wake grammar"
+  else
+    bad "$svc planner wake grammar"
+  fi
+  if $COMPOSE exec -T "$svc" grep -q 'WATCHDOG <' /root/.config/opencode/AGENTS.md 2>/dev/null; then
+    ok "$svc AGENTS.md planner watchdog rule"
+  else
+    bad "$svc AGENTS.md planner watchdog rule"
+  fi
 }
 
 # Assert V1 actually applied the V1 `permission:` map (not just installed files).
@@ -98,6 +109,9 @@ check_v1_permission_map reviewer "shell denied" \
   'has("bash","deny") && !leaked'
 check_v1_permission_map qa "shell gate + destructive guards applied" \
   'has("bash","ask") && has("bash","deny") && has("edit","ask") && !leaked'
+# The docker config grants qa "taskset *": allow; the tail rule must keep it at ask.
+check_v1_permission_map qa "taskset overlay collapsed to the tail ask" \
+  'matches("bash","ask","taskset *") && !matches("bash","allow","taskset *") && !leaked'
 check_v1_permission_map qa "modifyRoots rendered as an edit allow" \
   'matches("edit","allow","**") && !leaked'
 check_v1_permission_map designer "read-only guard beats an edit grant" \
@@ -178,6 +192,7 @@ check_v2_permission designer "V1 permission map migrated -> shell denied" 'has("
 check_v2_permission designer "V1 permission map migrated -> subagent denied" 'has("subagent","*","deny")'
 check_v2_permission reviewer "V1 permission map migrated -> shell denied" 'has("shell","*","deny")'
 check_v2_permission qa "modifyRoots -> edit allowed" 'has("edit","**","allow")'
+check_v2_permission qa "taskset overlay collapsed to the tail ask" 'has("shell","taskset *","ask") && !has("shell","taskset *","allow")'
 check_v2_permission designer "read-only guard beats an edit grant" 'has("edit","**","allow") && lastEffect("edit") === "deny"'
 check_v2_permission planner "filled-from-defaults -> subagent allowed" 'has("subagent","*","allow")'
 check_v2_permission planner "filled-from-defaults -> shell denied" 'has("shell","*","deny")'

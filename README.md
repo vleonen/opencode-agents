@@ -7,9 +7,9 @@ choice — globally or per project.
 | Subagent | Role | Fallback twin |
 |---|---|---|
 | `designer` | Turns a request into an implementation-ready design brief (read-only) | `designer-fallback` |
-| `qa` | Runs and maintains test / benchmark harnesses | `qa-fallback` |
+| `qa` | Runs and maintains test / benchmark harnesses — hardware-aware: sizes runs to the machine, keeps benchmarks and other exclusive workloads isolated | `qa-fallback` |
 | `reviewer` | Reviews changes for bugs, style, and security | `reviewer-fallback` |
-| `planner` | Plans and orchestrates multi-task batches — **user-invoked only**; tracks progress in `.opencode/plans/backlog.md` | `planner-fallback` |
+| `planner` | Plans and orchestrates multi-task batches — **user-invoked only**; tracks progress in `.opencode/plans/backlog.md`; schedules dispatches to the machine profile `qa` reports | `planner-fallback` |
 | `security` | Read-only security review of the whole code base or a design document — **user-invoked only**; evidence-cited findings and a `SECURITY-VERDICT` | `security-fallback` |
 
 Each subagent has a same-behavior **fallback twin** on a different model
@@ -68,6 +68,7 @@ the `OPENCODE_AGENTS_*` environment variables.
 opencode-agents init                 # interactive: pick models from `opencode models`
 opencode-agents init --scope project --dir .
 opencode-agents init --yes --set designer.model=zai-coding-plan/glm-5.4
+opencode-agents init --yes --set planner.reportIntervalMinutes=15
 opencode-agents inspect              # dry-run, no writes
 opencode-agents uninstall            # remove owned files + policy + config
 ```
@@ -117,7 +118,7 @@ go in the config's `permissions` array. Preview with
 |---|---|
 | `--scope global\|project` | Install target. A fresh interactive `init` asks; otherwise default: the existing config's scope, else `global`. |
 | `--dir <path>` | Project directory for `--scope project` (default: cwd). |
-| `--set <agent>[.<field>]=<model>` | Set a model. `<field>` is `model`/`primary` (default) or `fallback`. An empty `fallback` (e.g. `--set qa.fallback=`) clears the twin, making the agent primary-only. Also accepts `fallbackPolicy.<field>=<n>` with `<field>` = `maxRetries` / `retryDelaySeconds` / `stallTimeoutMinutes`. |
+| `--set <agent>[.<field>]=<model>` | Set a model. `<field>` is `model`/`primary` (default) or `fallback`. An empty `fallback` (e.g. `--set qa.fallback=`) clears the twin, making the agent primary-only. Also accepts numeric fields: `--set planner.reportIntervalMinutes=<n>` (max minutes a planner quiet wait may run before its watchdog cuts it for a progress report), and `fallbackPolicy.<field>=<n>` with `<field>` = `maxRetries` / `retryDelaySeconds` / `stallTimeoutMinutes`. |
 | `--add-root <agent>=<dir>` | Add a modification directory (`modifyRoots`). Project-relative; `.` = whole project. Repeatable. |
 | `--config <file>` | Base JSON config to start from. |
 | `--yes`, `-y`, `--non-interactive` | Never prompt; use defaults / flags. |
@@ -143,7 +144,7 @@ choices.
     "designer": { "model": "zai-coding-plan/glm-5.4", "fallback": "deepseek/deepseek-v4-pro" },
     "reviewer": { "model": "zai-coding-plan/glm-5.4", "fallback": "deepseek/deepseek-v4-pro" },
     "qa": { "model": "zai-coding-plan/glm-5.3-flash" },
-    "planner": { "model": "zai-coding-plan/glm-5.3-flash", "fallback": "deepseek/deepseek-flash", "modifyRoots": [".opencode/plans"] },
+    "planner": { "model": "zai-coding-plan/glm-5.3-flash", "fallback": "deepseek/deepseek-flash", "modifyRoots": [".opencode/plans"], "reportIntervalMinutes": 60 },
     "security": { "model": "zai-coding-plan/glm-5.4", "fallback": "deepseek/deepseek-v4-pro" }
   }
 }
@@ -171,6 +172,14 @@ without a fallback.
   }
 }
 ```
+
+`reportIntervalMinutes` (optional, default `60`, clamped `1`–`480`) caps how
+long the planner may rest in a quiet wait: a `WAIT` report declares a
+`wake-at` never later than one interval past the last report, and the
+parent's watchdog cuts the wait there, so a progress report and a budget
+check still land even when no worker finishes. Any role's entry accepts it,
+but only the planner uses it today; set it from the CLI with
+`--set planner.reportIntervalMinutes=15`.
 
 ### Fallback retry policy
 
@@ -231,8 +240,24 @@ before its final guards — for **both** the agent and its `-fallback` twin.
 Because permission evaluation is last-match-wins, overlay rules override the
 template's base allows, while the template **guards still win**: the `designer`
 is always denied `edit`/`shell`/`subagent`, and the `reviewer` is always denied
-`shell`; no overlay or `modifyRoots` entry can grant those. Malformed rules are
-dropped defensively.
+`shell`; no overlay or `modifyRoots` entry can grant those. The `qa` template
+keeps one rule in that same defensive tail: `taskset *` always **asks**, no
+matter what an overlay grants (its command form executes arbitrary programs);
+`lscpu *` is a plain allow. Every shipped role (and its twin) also carries a
+non-overridable `question` deny — workers report to the orchestrator, they
+never prompt the user. `question` is one of the runtime's scalar-typed
+permission keys (question/websearch/doom_loop): the deny renders as
+`question: deny`, never as a pattern map — a nested map under these keys
+makes the whole agent file invalid. Malformed rules are dropped defensively.
+
+The built-in `build` and `general` agents are not shipped by this plugin, so
+the deny does not reach them from here; to cover them too, set it in your
+project's native `opencode.jsonc`, which this tool never touches:
+
+```jsonc
+{ "agents": { "build": { "permissions": [{ "action": "question", "resource": "*", "effect": "deny" }] },
+              "general": { "permissions": [{ "action": "question", "resource": "*", "effect": "deny" }] } } }
+```
 
 Rules use the V2 shape `{ "action", "resource", "effect" }` in
 `opencode-agents.json`. The **installed** agent files render them as a
@@ -314,18 +339,82 @@ goes.
   planner's first dispatch fails with "Subagent depth limit reached". `2` is
   sufficient: the dispatch chain is one hop deep by design (`@planner` →
   worker), and nothing spawns deeper.
-- **Stalled dispatches.** The planner runs a fixed recovery ladder per task:
-  resume the same worker session (by recorded session id) when a report is
-  missing or fails verification, restart with a narrower scope when the resume
-  made no progress or the same blocker repeats, fall back to the twin on
-  provider errors — at most three recovery attempts, then the task is blocked
-  and the batch moves on.
-- **Progress reporting.** The planner works in slices and ends each turn with
-  a `PLANNER-STATUS: CONTINUE | COMPLETE | BLOCKED` report (after every three
-  task transitions); the parent session re-invokes it on `CONTINUE`, so
-  progress lands in the conversation without user intervention. For questions
-  mid-run, read `.opencode/plans/backlog.md` — the planner keeps a status
-  header current after every dispatch.
+- **Stalled dispatches.** The planner runs a fixed recovery ladder per task,
+  expressed as transitions on the task's `dispatch:` sub-state. Its first
+  rung is checking, not messaging: a follow-up to a still-running session is
+  a dead letter, so when a step passes its deadline (2× the class's rolling
+  mean, or 2× its own expected duration for long-blocking runs) the planner
+  dispatches one read-only probe, extends the deadline once if the probe
+  proves the worker alive, then restarts fresh with a narrower scope. A
+  finished session with a bad report is resumed (by recorded session id); a
+  resume that makes no progress restarts with a narrower scope; provider
+  errors fall back to the twin — at most three recovery attempts, then the
+  task is blocked and the batch moves on. A class's first run has no
+  rolling mean: it gets twice its recorded expected duration, else a
+  15-minute default.
+- **Hardware-aware scheduling.** Every task in the backlog carries a workload
+  class (`parallel` or `exclusive`), and every final `qa` report ends with a
+  machine-profile line (`machine: <N> cores, <M> MiB free, load <x>`) and,
+  for exclusive workloads, an `exclusive: yes` marker. The planner keeps at
+  most `MAX_INFLIGHT = min(4, max(1, floor(cores / 2)))` `parallel`-class
+  dispatches in flight — capped at 4 because each is a provider session —
+  and only when their file paths cannot collide in the shared working tree;
+  each dispatch prompt states its core share, so concurrent qa runs cannot
+  each claim the whole machine. Timing-sensitive `exclusive` workloads run
+  with nothing else in flight; a regress-type run may overlap only
+  non-colliding dispatches and one read-only probe. Edits are gated on
+  no-live-regress: no `build` dispatch touches a path an in-flight run reads
+  or sources. Long-blocking regress work runs on `qa` with its pre-flight
+  checklist (no conflicting VM or lock) and expected duration; a pre-flight
+  conflict reports `exclusive: deferred (machine busy)` and reschedules
+  instead of counting a recovery attempt. With no profile known it stays
+  sequential. Like the compaction thresholds, the cap is a prose constant in
+  `agents/planner.md` — edit and re-run `npm run gen` to change it.
+- **Operating contract.** Every planner turn must land something — a
+  collected dispatch result, an on-disk verification, changed plan state,
+  the interval report, or an explicit stop. A turn that rests in `WAIT`
+  (dispatches in flight) is a wait turn, not an empty one; three consecutive
+  boundaries with nothing collected and nothing in flight block the stalled
+  tasks (`EMPTY_BOUNDARY_LIMIT`); the batch ends `BLOCKED` from that rule
+  only when no task can proceed. Wall-clock time comes only from parent UTC
+  timestamps, watchdog deadlines, and worker `finished:` lines — the
+  hand-off and every re-invocation should carry a UTC timestamp, and the
+  hand-off timestamp is the budget anchor (file timestamps are local, not
+  UTC). ETAs are recomputed at every timestamped completion and re-planned
+  on a 2× overrun; follow-ups to a still-running worker are dead letters
+  (probe → extend → restart fresh); and dispatch prompts never push to any
+  remote but the project-designated one. The planner verifies with
+  read/grep/glob — shell is denied — so live-state evidence comes from
+  worker reports or the single guarded probe. Dispatch prompts also carry
+  the worker session contract: workers signal blocked/complete only through
+  their reports — never via session tags or user-facing questions (both are
+  orchestrator-only; the `question` tool is denied for every shipped role
+  and its twin).
+- **Progress reporting.** The planner is a state machine with one resting
+  state per idle turn, and it ends each turn with a
+  `PLANNER-STATUS: WAIT | CONTINUE | COMPLETE | BLOCKED` report plus an ETA
+  line. `WAIT` means workers are in flight: the report carries `in-flight:`
+  and a `wake-at` deadline, and the parent must not resume it on that idle —
+  it arms a watchdog (a one-shot automation addressed to the planner's own
+  session, never posting to the main conversation) at the `wake-at`
+  instead. The runtime wakes the planner when a worker lands;
+  `reportIntervalMinutes` caps how long a quiet wait may run before the
+  watchdog cuts it for a progress report. `CONTINUE` means nothing is in
+  flight and work remains: the parent re-invokes the same planner session
+  with the current UTC time. `COMPLETE` and `BLOCKED` end the loop (a
+  `BLOCKED` that asks for a timestamp or an overrun confirmation is
+  answered, then re-invoked). The planner cannot read a clock — wall-clock
+  time reaches it through parent-provided UTC timestamps, watchdog
+  deadlines, and worker `finished:` lines — so until a `finished:`
+  timestamp has been recorded it reports after every task transition
+  instead. A watchdog never produces a user-facing message; on-demand
+  status is a read of `.opencode/plans/backlog.md` (the header carries
+  `state:`, `wake-at:`, and the in-flight set). The ETA starts count-based
+  (`eta: pending` before the first timestamped completion) and gains
+  wall-clock precision from rolling per-class duration means; shell-less
+  workers (designer, reviewer) report without timestamps. For questions
+  mid-run, read the backlog — the planner keeps the header current after
+  every dispatch.
 - **Context management.** The template defines `COMPACT_THRESHOLD = 50%` and
   `HARD_LIMIT = 70%`: at phase boundaries it flushes all resume state to the
   backlog file and compacts only above the threshold; mid-phase it finishes the
@@ -441,12 +530,23 @@ its primary, since a provider-wide limit would then fail both.
   runtime, and applies **between** subagent launches (a plugin cannot swap the
   model of an in-flight request).
 - One hop only: if the twin's provider is also exhausted, there is no third rung.
+- **Agent catalog after upgrades.** Changing agent files while OpenCode is
+  running (an upgrade, or a plugin heal with content changes) can make the
+  running server drop custom agents from its catalog: new launches fail with
+  `Agent not found` until restart. Restart OpenCode after upgrading agents
+  mid-campaign. Background workers of a failed planner keep running — collect
+  them via a takeover dispatch (the planner dedupes re-delivered failure
+  notifications by session-id, so the repeated errors are safe to ignore).
 - Each twin duplicates its primary's system prompt; edit both when prompts change
   (the manifest detects drift but does not sync it).
-- A planner batch lives as long as the session that invoked it: close the
-  session (or kill the server) mid-run and the run stops. The backlog file
-  persists statuses and results, so the next `@planner` invocation resumes from
-  it rather than starting over.
+- A planner batch mostly lives as long as the session that invoked it: a
+  persisted watchdog fires once after the parent closes (the planner runs
+  its overdue checks then), but later `WAIT` reports arm nothing, so from
+  there the batch advances only on worker landings until the parent
+  returns. The backlog file persists statuses, results, and the wake
+  contract (`protocol: 2` header), so the next `@planner` invocation — or a
+  fresh parent resuming the old session with `ADOPT` — picks up from it
+  rather than starting over.
 - A `security` audit sees the working tree only, and one pass never covers a
   large code base; its `coverage` line states what was reviewed. `PASS` means
   no confirmed critical/high finding in that scope — not that the system is

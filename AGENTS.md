@@ -17,7 +17,9 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
   `tests/generated.test.ts`) and `prepack` fail when the generated module is stale.
 - Order after a template edit: `npm run gen` → `npm run typecheck` → `npm test`.
 - Render-time placeholders: `{{MODEL}}`, `{{FALLBACK_MODEL}}`, `{{TWIN_MODE}}`,
-  `{{TWIN_HIDDEN}}`, `{{PERMISSION_OVERRIDES}}`; policy: `{{FALLBACK_TABLE_ROWS}}`,
+  `{{TWIN_HIDDEN}}`, `{{REPORT_INTERVAL}}` (from
+  `agents.planner.reportIntervalMinutes`, default 60, clamp 1–480),
+  `{{PERMISSION_OVERRIDES}}`; policy: `{{FALLBACK_TABLE_ROWS}}`,
   `{{FALLBACK_RULES}}`, `{{FALLBACK_RETRY_SENTENCE}}`, `{{FALLBACK_BUDGET_SENTENCE}}`
   (all only inside the optional fallback section, after the
   `<!-- fallback-section -->` sentinel in `AGENTS.agents.md`). `renderTemplates`
@@ -34,8 +36,21 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
   Hard role guards (designer/security `edit`/`shell`/`subagent`, reviewer
   `shell`) must be the *last* rules, placed after the `{{PERMISSION_OVERRIDES}}`
   slot — overlays and `modifyRoots` render into that slot, and last-match-wins
-  would otherwise let them override the guard. `planner` uses the opposite
-  pattern deliberately: broad gates *first*, no trailing guard, so its
+  would otherwise let them override the guard. qa's `taskset *` ask is a soft
+  tail rule in the same region: it is not a role guard (qa keeps shell
+  access), but its position after the slot keeps overlays from widening an
+  execution primitive, and `configWarnings` flags a qa overlay that sets it.
+  Every role also ends with a `question` deny in that tail — workers report
+  to the orchestrator and never prompt the user — so it is non-overridable
+  for all five roles and their twins, and `configWarnings` flags any overlay
+  that tries to loosen a trailing guard. `question` is one of the runtime's
+  scalar-typed permission keys (question/websearch/doom_loop): it renders as
+  `question: deny`, never as a pattern map — a nested map under these keys
+  invalidates the whole agent file.
+  `planner` uses the opposite
+  pattern deliberately: broad gates *first* and no trailing
+  edit/shell/subagent guard (its only trailing rule is the `question` deny),
+  so its
   `modifyRoots` default (`.opencode/plans`) renders after the gates and wins.
   `configWarnings` treats designer and security as read-only (`READ_ONLY_ROLES`)
   so a `modifyRoots` entry on them warns instead of silently doing nothing.
@@ -74,6 +89,9 @@ parse to `null`. The `fallbackPolicy` section is forward-compatible too, with
 softer recovery: absent → `defaultFallbackPolicy()` (1 / 30 / 10), and a
 per-field invalid value falls back to that field's default (valid non-negative
 integers are clamped to `FALLBACK_POLICY_CAPS`) instead of rejecting the config.
+The same applies per-field to `reportIntervalMinutes` (absent → 60, invalid →
+default, clamp 1..480). `defaultChoices()` builds each role's `modifyRoots`
+via a factory so the arrays are never shared between roles.
 
 ## Commands
 

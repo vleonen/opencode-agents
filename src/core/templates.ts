@@ -21,8 +21,14 @@ const PRIMARY_TOKEN = "{{MODEL}}"
 const FALLBACK_TOKEN = "{{FALLBACK_MODEL}}"
 const TWIN_MODE_TOKEN = "{{TWIN_MODE}}"
 const TWIN_HIDDEN_TOKEN = "{{TWIN_HIDDEN}}"
+// Max quiet-wait minutes before the watchdog cuts it, from `agents.planner.reportIntervalMinutes`.
+const REPORT_INTERVAL_TOKEN = "{{REPORT_INTERVAL}}"
 // A YAML comment line where project/user permission rules are injected.
 const OVERRIDES_LINE = /^[ \t]*#[ \t]*\{\{PERMISSION_OVERRIDES\}\}[ \t]*\n/m
+// Permission keys the runtime accepts as scalars (ask | allow | deny) rather
+// than pattern maps. A nested map under one of these keys invalidates the
+// whole agent frontmatter.
+const SCALAR_PERMISSION_KEYS = new Set(["question", "websearch", "doom_loop"])
 // A single permission rule line, as emitted by renderRule (quoted action) or
 // authored in the templates (bare action). One shape keeps the parser exact.
 const RULE_LINE = /^[ \t]*-[ \t]*\{action: "?([A-Za-z_][A-Za-z0-9_-]*)"?, resource: ("(?:[^"\\]|\\.)*"), effect: (allow|ask|deny)\}[ \t]*$/
@@ -109,6 +115,19 @@ function toPermissionMap(content: string): string {
 
   const out: string[] = ["permission:"]
   for (const [action, rules] of groups) {
+    // Some permission keys are scalars in V1's map (ask | allow | deny), not
+    // pattern maps — `question`, `websearch`, `doom_loop`. Emitting a nested
+    // map for them invalidates the whole frontmatter and the runtime skips
+    // the agent file ("Agent not found"). Collapse the group to its last
+    // effect; resource patterns do not exist for these keys.
+    if (SCALAR_PERMISSION_KEYS.has(action)) {
+      const entries = [...rules.values()]
+      const last = entries[entries.length - 1]
+      if (!last) continue
+      for (const comment of last.comments) out.push(`  ${comment}`)
+      out.push(`  ${action}: ${last.effect}`)
+      continue
+    }
     out.push(`  ${action}:`)
     for (const [resource, entry] of rules) {
       for (const comment of entry.comments) out.push(`    ${comment}`)
@@ -150,6 +169,7 @@ export function renderTemplates(config: AgentsConfig): RenderedAgent[] {
     const token = t.kind === "primary" ? PRIMARY_TOKEN : FALLBACK_TOKEN
     const model = t.kind === "primary" ? choice.model : (choice.fallback as string)
     let content = t.content.split(token).join(model)
+    content = content.split(REPORT_INTERVAL_TOKEN).join(String(choice.reportIntervalMinutes))
     if (t.kind === "fallback") content = renderTwinSlots(content, choice)
     // Modification directories first so explicit `permissions` rules can override them.
     const overrides: PermissionRule[] = [

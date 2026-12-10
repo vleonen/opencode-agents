@@ -38,6 +38,13 @@ export interface AgentChoice {
   twinMode: TwinMode
   /** Hide the fallback twin from listings (`hidden: true`). Default false. */
   twinHidden: boolean
+  /**
+   * Max minutes a planner quiet wait (`WAIT`) may run before its watchdog
+   * cuts it for a progress report, rendered into the planner templates
+   * (`{{REPORT_INTERVAL}}`). Only the planner uses it today. Default 60,
+   * clamped to 1..480.
+   */
+  reportIntervalMinutes: number
 }
 
 export interface AgentsConfig {
@@ -85,6 +92,28 @@ const PERMISSION_EFFECTS = new Set<PermissionEffect>(["allow", "ask", "deny"])
  * reverting to the default, so intent survives.
  */
 const FALLBACK_POLICY_CAPS = { maxRetries: 10, retryDelaySeconds: 3600, stallTimeoutMinutes: 120 } as const
+
+/** Sanity range for the planner's report interval (clamped, not rejected). */
+export const REPORT_INTERVAL_DEFAULT = 60
+const REPORT_INTERVAL_MIN = 1
+const REPORT_INTERVAL_MAX = 480
+
+/**
+ * Clamp onto the report-interval range; shared by parseConfig and the CLI's
+ * --set so both paths agree. A deliberate out-of-range value keeps its intent
+ * (0 means "as frequent as possible" -> 1; huge means "rarely" -> 480).
+ */
+export function clampReportInterval(value: number): number {
+  return Math.min(Math.max(value, REPORT_INTERVAL_MIN), REPORT_INTERVAL_MAX)
+}
+
+/** Defensive parse: a non-negative finite integer clamped to the range, else the default. */
+function parseReportInterval(raw: unknown): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0) {
+    return REPORT_INTERVAL_DEFAULT
+  }
+  return clampReportInterval(raw)
+}
 
 /** Clamp onto the field's cap; shared by parseFallbackPolicy and the CLI's --set so both paths agree. */
 export function clampFallbackPolicyField(field: keyof FallbackPolicy, value: number): number {
@@ -137,11 +166,18 @@ function parseModifyRoots(raw: unknown): string[] {
 
 /** Built-in recommendations, keyed off the primary provider (z.ai) and a different-provider twin. */
 export function defaultChoices(): Record<Role, AgentChoice> {
-  const twin = { twinMode: "subagent" as const, twinHidden: false, modifyRoots: [] as string[] }
+  // A factory, not a shared literal: spreading one object would alias the
+  // modifyRoots array across roles, so --add-root on one role would mutate all.
+  const shared = () => ({
+    twinMode: "subagent" as const,
+    twinHidden: false,
+    modifyRoots: [] as string[],
+    reportIntervalMinutes: REPORT_INTERVAL_DEFAULT,
+  })
   return {
-    designer: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...twin },
-    reviewer: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...twin },
-    qa: { model: "zai-coding-plan/glm-5.3-flash", fallback: "deepseek/deepseek-flash", permissions: [], ...twin },
+    designer: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...shared() },
+    reviewer: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...shared() },
+    qa: { model: "zai-coding-plan/glm-5.3-flash", fallback: "deepseek/deepseek-flash", permissions: [], ...shared() },
     // Quota economy: the planner runs on the flash tier like qa; full-tier
     // models burn more quota. Its default write scope is the plans directory
     // (rendered after the template's edit gate).
@@ -149,12 +185,12 @@ export function defaultChoices(): Record<Role, AgentChoice> {
       model: "zai-coding-plan/glm-5.3-flash",
       fallback: "deepseek/deepseek-flash",
       permissions: [],
-      ...twin,
+      ...shared(),
       modifyRoots: [".opencode/plans"],
     },
     // Security review is reasoning-heavy: full model like designer/reviewer.
     // Read-only: its edit/shell/subagent denies are non-overridable guards.
-    security: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...twin },
+    security: { model: "zai-coding-plan/glm-5.4", fallback: "deepseek/deepseek-v4-pro", permissions: [], ...shared() },
   }
 }
 
@@ -196,6 +232,7 @@ export function parseConfig(data: unknown): AgentsConfig | null {
       modifyRoots: parseModifyRoots(raw.modifyRoots),
       twinMode,
       twinHidden,
+      reportIntervalMinutes: parseReportInterval(raw.reportIntervalMinutes),
     }
   }
   if (present === 0) return null
@@ -233,6 +270,21 @@ function providerOf(ref: string): string {
 const READ_ONLY_ROLES: ReadonlySet<Role> = new Set<Role>(["designer", "security"])
 
 /**
+ * Trailing-guard actions per role: each template ends with a same-action
+ * deny rule placed after the overlay slot, so an overlay that tries to
+ * loosen one of these actions is shadowed by last-match-wins (a silent
+ * no-op the config warns about). qa's `taskset` ask is the ask-shaped
+ * special case, handled separately above.
+ */
+const TRAILING_GUARD_ACTIONS: Record<Role, readonly string[]> = {
+  designer: ["edit", "shell", "subagent", "question"],
+  qa: ["question"],
+  reviewer: ["shell", "question"],
+  planner: ["question"],
+  security: ["edit", "shell", "subagent", "question"],
+}
+
+/**
  * Non-fatal configuration warnings. The fallback twin is only useful when it
  * runs on a different provider than the primary, so flag a twin that does not.
  */
@@ -267,6 +319,30 @@ export function configWarnings(config: AgentsConfig): string[] {
       out.push(
         `${role}: modifyRoots is ignored — ${role} is read-only (its edit/shell/subagent denies are non-overridable guards)`,
       )
+    }
+    if (role === "qa") {
+      for (const rule of choice.permissions) {
+        const resource = rule.resource.trim()
+        const isTaskset =
+          (rule.action === "shell" || rule.action === "bash") &&
+          (resource === "taskset" || resource.startsWith("taskset "))
+        if (isTaskset && rule.effect !== "ask") {
+          out.push(
+            `qa: permission rule "${rule.resource}" (${rule.effect}) never applies — the template's tail rule keeps taskset at ask because its command form executes arbitrary programs`,
+          )
+        }
+      }
+    }
+    // Every role's template ends with a same-action trailing guard; an overlay
+    // that tries to loosen one is shadowed by last-match-wins and is a silent
+    // no-op. The taskset rule above is the ask-shaped special case.
+    for (const rule of choice.permissions) {
+      const guarded = TRAILING_GUARD_ACTIONS[role]?.includes(rule.action) ?? false
+      if (guarded && rule.effect !== "deny") {
+        out.push(
+          `${role}: permission rule "${rule.resource}" (${rule.action}/${rule.effect}) never applies — the template's trailing guard keeps ${rule.action} denied for this role`,
+        )
+      }
     }
     const { model, fallback } = choice
     if (fallback === undefined) {

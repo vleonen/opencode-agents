@@ -48,6 +48,12 @@ available. Delegate when:
   promote the reproducer into a permanent test where practical. If it is not
   practical (timing-, hardware-, or environment-dependent), record why rather
   than adding a flaky test.
+- **Hardware-aware runs:** @qa surveys the machine (cores, memory, load) and
+  sizes suites to fit it. Exclusive workloads — benchmarks, perf-sensitive
+  tests, soak runs — run alone: while one is in flight, do not launch other
+  CPU-heavy work (including your own builds). When the machine is too busy to
+  measure exclusively, @qa reports `exclusive: deferred (machine busy)` —
+  reschedule rather than retry.
 
 The loop: delegate to `@qa`, act on its feedback, and repeat until it confirms
 success with zero regressions.
@@ -57,21 +63,90 @@ success with zero regressions.
 The planner runs multi-task batches on its own ("plan the next 4 hours of
 work"): it maintains the backlog in `.opencode/plans/backlog.md`, dispatches
 `designer` (design brief), `build` (implementation), `qa` (verification), and
-`reviewer` (finalization) per task, and updates statuses as it goes.
+`reviewer` (finalization) per task, and updates statuses as it goes. It sizes
+in-flight concurrency to the machine profile `@qa` reports
+(`MAX_INFLIGHT = min(4, max(1, floor(cores / 2)))`, capped at 4 because each
+dispatch is a provider session), keeps timing-sensitive exclusive workloads
+alone (a regress-type run may overlap only non-colliding dispatches and one
+read-only probe), and gates edits on no-live-regress. It is a small state
+machine: every turn collects, gates, dispatches, and ends with a report. It
+reports at the end of every turn and never rests in a wait longer than
+`planner.reportIntervalMinutes`: its watchdog cuts a quiet wait at the next
+interval boundary, so a progress report and a budget check still land. Each
+report carries an ETA that starts count-based (`eta: pending` before the
+first timestamped completion) and gains wall-clock precision from rolling
+per-class duration means. On a synchronous runtime it never waits: it
+returns at a report trigger and your re-invocation is its scheduler; on a
+background runtime it rests in `WAIT` with dispatches in flight and the
+runtime wakes it when a worker lands. Every turn must land a dispatch
+result, an on-disk verification, changed plan state, an interval report, or
+an explicit stop — three consecutive boundaries with nothing collected and
+nothing in flight block the stalled tasks, and the batch ends `BLOCKED`
+from that rule only when no task can proceed. Dispatch prompts tell
+workers to signal blocked/complete only through their reports, never via
+session tags or user-facing questions (those tools are orchestrator-only).
 
 Engage it **only when the user explicitly asks** (`@planner …`, "have the
 planner …"). Never auto-delegate to `@planner` in the normal loop, and never
 run it for ordinary single-task work — `designer`/`qa`/`reviewer` cover that.
-When the user does engage it, hand over the goal and the budget in one message
-and let it run; do not interrupt between tasks. The planner works in slices
-and ends each turn with a `PLANNER-STATUS:` report: launch it in the
-background for long batches; on `CONTINUE`, immediately re-invoke the same
-planner session to continue the batch — do not wait for the user; on
-`COMPLETE` or `BLOCKED`, stop looping and summarize for the user. Answer
-mid-run progress questions by reading `.opencode/plans/backlog.md`, not by
-pinging the planner. Note: dispatching implementation to `build` requires
-`build` to be subagent-launchable — if a launch fails, set
-`agents.build.mode: "all"` in opencode.jsonc.
+When the user does engage it, hand over the goal, the budget, and the
+current UTC time in one message and let it run; do not interrupt between
+tasks. It ends each turn with a `PLANNER-STATUS:` report naming its one
+resting state. Launch it in the background and let the status alone drive
+you:
+
+- `WAIT`: workers are in flight. The runtime wakes the planner when one
+  lands, so **do not resume it on this idle**. Arm its watchdog: one wake
+  at the report's `wake-at`, addressed to the planner's own session, never
+  to the main session, with the prompt `WATCHDOG <wake-at> — the wake your
+  WAIT report asked for. Current time is at or after this deadline. Resume
+  from the backlog header.` Name it `planner-watchdog-<planner session id>`
+  and replace it after every `WAIT` report. A deadline under five minutes
+  away, or past, is armed five minutes out. If your runtime cannot address
+  a wake to the planner session, hold a background `sleep` for the same
+  delay and resume the planner yourself with the current UTC and the same
+  line. A watchdog is silent: it never produces a message to the user.
+- `CONTINUE`: nothing is in flight and work remains. Delete the watchdog
+  first — any armed wake is stale now — then re-invoke the same planner
+  session immediately, with the current UTC time.
+- `COMPLETE` or `BLOCKED`: delete the watchdog and stop looping; summarize
+  for the user. Exception: a `BLOCKED` report that is an
+  overrun-confirmation or timestamp request (`ask: parent-utc` or
+  `ask: parent-confirm …`). Answer it with the requested UTC time and a
+  yes/no when asked, and re-invoke. A repeated terminal report needs no
+  second summary.
+
+A report that lists anything on its `in-flight:` line is a wait, whatever
+its status token: never resume a planner that has work in flight except on
+a watchdog. The hand-off and every re-invocation must carry the current
+UTC time: the planner has no clock, and the hand-off timestamp is the
+budget anchor. A planner in `WAIT` is silent by design, not stalled:
+apply the no-output stall timeout only when it misses a declared
+`wake-at` and then fails or returns nothing new. On any wake of your own
+(a user message, a restart, a timer you do not remember), read the
+backlog header first: `state: WAIT` with a `wake-at` already past means a
+wake was lost — resume the planner with the current UTC and the line
+`WATCHDOG <that wake-at>`. Follow-ups to a still-running worker are dead
+letters: the planner waits out the step's envelope, checks once, then
+restarts fresh. Three consecutive `CONTINUE` reports with nothing
+collected and nothing in flight are a stalled batch: stop and summarize
+it as `BLOCKED`. So is a second turn in a row that ends with no
+`PLANNER-STATUS:` block (resume once first, asking for the block). If a
+re-invocation fails with `Agent not found` (an upgrade dropped the custom
+agents from the running catalog), relaunch the slice through `general`
+with a resume instruction that names the backlog path and restates the
+planner's guardrails (read-only: report from the backlog and the working
+tree; `general` cannot launch subagents) — or restart OpenCode to reload
+the catalog: the planner's session and `.opencode/plans/backlog.md`
+survive the restart, so re-invoke the same planner session afterward with
+`ADOPT` and the current UTC. Re-delivered failure notifications for a
+session-id you already handled are duplicates — handle once, ignore the
+rest (the replacement planner dedupes the same way). Never inject status,
+heartbeat, or "tick" prompts into the main session — no timer may post
+chatter there. Status is on demand: when the user asks, read
+`.opencode/plans/backlog.md`, not the planner. Note: dispatching
+implementation to `build` requires `build` to be subagent-launchable — if
+a launch fails, set `agents.build.mode: "all"` in opencode.jsonc.
 
 ### `security` — security review of the code base or a design; explicit invocation only
 

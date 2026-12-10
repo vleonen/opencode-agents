@@ -15,6 +15,9 @@
  *                             e.g. --set designer=zai-coding-plan/glm-5.4
  *                                  --set designer.fallback=deepseek/deepseek-v4-pro
  *                                  --set designer.fallback=   (clears the twin: primary-only)
+ *                             or a numeric field: planner.reportIntervalMinutes (minutes between
+ *                             planner progress reports, default 60, clamped 1-480)
+ *                                  --set planner.reportIntervalMinutes=15
  *                             or set the fallback retry policy:
  *                                  --set fallbackPolicy.maxRetries=1
  *                                  --set fallbackPolicy.retryDelaySeconds=30
@@ -38,6 +41,7 @@ import process from "node:process"
 
 import {
   clampFallbackPolicyField,
+  clampReportInterval,
   type AgentsConfig,
   type FallbackPolicy,
   type Role,
@@ -82,7 +86,7 @@ function usage(): string {
     "  --scope global|project    install target (a fresh interactive `init` asks;",
     "                            otherwise defaults to existing config, else global)",
     "  --dir <path>              project directory for --scope project (default: cwd)",
-    "  --set <agent>[.<field>]=<model>   field: model|primary (default) or fallback;",
+    "  --set <agent>[.<field>]=<model>   field: model|primary (default), fallback, or reportIntervalMinutes;",
     "                                    an empty fallback clears the twin (primary-only agent);",
     "                                    fallbackPolicy.<field>=<n> sets the retry policy",
     "                                    (field: maxRetries|retryDelaySeconds|stallTimeoutMinutes)",
@@ -102,6 +106,7 @@ function usage(): string {
     "  opencode-agents init --scope project --dir .          # install into this project",
     "  opencode-agents init --scope project --dir . --add-root qa=. --non-interactive",
     "  opencode-agents init --yes --set qa.fallback=deepseek/deepseek-flash",
+    "  opencode-agents init --yes --set planner.reportIntervalMinutes=15",
     "  opencode-agents init --yes --set fallbackPolicy.retryDelaySeconds=60",
   ].join("\n")
 }
@@ -179,7 +184,7 @@ function parseArgs(argv: string[]): Args {
 
 function applySet(config: AgentsConfig, expr: string): void {
   const eq = expr.indexOf("=")
-  if (eq < 0) throw new Error(`--set expects <agent>[.<field>]=<model> or fallbackPolicy.<field>=<n> (got "${expr}")`)
+  if (eq < 0) throw new Error(`--set expects <agent>[.<field>]=<model>, <agent>.reportIntervalMinutes=<n>, or fallbackPolicy.<field>=<n> (got "${expr}")`)
   const key = expr.slice(0, eq).trim()
   const value = expr.slice(eq + 1).trim()
   const parts = key.split(".")
@@ -198,8 +203,12 @@ function applySet(config: AgentsConfig, expr: string): void {
   } else if (field === "fallback") {
     // An empty value clears the fallback, making the agent primary-only.
     config.agents[role].fallback = value === "" ? undefined : value
+  } else if (field === "reportIntervalMinutes") {
+    if (!/^\d+$/.test(value)) throw new Error(`--set ${field} needs a non-negative integer (got "${expr}")`)
+    // Digits-only can still exceed Number's range (Infinity), so clamp like the parse path does.
+    config.agents[role].reportIntervalMinutes = clampReportInterval(Number(value))
   } else {
-    throw new Error(`--set field must be model|primary|fallback (got "${field}")`)
+    throw new Error(`--set field must be model|primary|fallback|reportIntervalMinutes (got "${field}")`)
   }
 }
 
@@ -398,6 +407,7 @@ function printFallbackPolicy(config: AgentsConfig): void {
   process.stdout.write(
     `  fallback policy: maxRetries=${p.maxRetries} retryDelaySeconds=${p.retryDelaySeconds} stallTimeoutMinutes=${p.stallTimeoutMinutes}\n`,
   )
+  process.stdout.write(`  planner report interval: ${config.agents.planner.reportIntervalMinutes} minutes\n`)
 }
 
 async function run(): Promise<number> {

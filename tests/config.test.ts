@@ -163,6 +163,15 @@ describe("config", () => {
     expect(warnings.some((w) => w.includes('"src"'))).toBe(false)
   })
 
+  it("does not share the modifyRoots array across roles", () => {
+    const c = defaultConfig("global")
+    c.agents.qa.modifyRoots.push("src")
+    expect(c.agents.designer.modifyRoots).toEqual([])
+    expect(c.agents.reviewer.modifyRoots).toEqual([])
+    expect(c.agents.security.modifyRoots).toEqual([])
+    expect(c.agents.planner.modifyRoots).toEqual([".opencode/plans"])
+  })
+
   it("defaults twin visibility to subagent-only and visible", () => {
     const c = defaultConfig("global")
     expect(c.agents.qa.twinMode).toBe("subagent")
@@ -188,6 +197,27 @@ describe("config", () => {
     const c = defaultConfig("global")
     c.agents.qa.twinHidden = true
     expect(configWarnings(c).some((w) => w.includes("twinHidden"))).toBe(true)
+  })
+
+  it("warns when a qa overlay tries to widen taskset", () => {
+    const c = defaultConfig("global")
+    c.agents.qa.permissions = [{ action: "shell", resource: "taskset *", effect: "allow" }]
+    expect(configWarnings(c).some((w) => w.startsWith("qa:") && w.includes("taskset"))).toBe(true)
+    // The bash spelling renders identically and warns the same way.
+    const viaBash = defaultConfig("global")
+    viaBash.agents.qa.permissions = [{ action: "bash", resource: "taskset *", effect: "allow" }]
+    expect(configWarnings(viaBash).some((w) => w.startsWith("qa:") && w.includes("taskset"))).toBe(true)
+    // An ask overlay is fine (same effect the template enforces) and stays silent.
+    const fine = defaultConfig("global")
+    fine.agents.qa.permissions = [{ action: "shell", resource: "taskset *", effect: "ask" }]
+    expect(configWarnings(fine)).toEqual([])
+    // Non-shell actions and non-taskset resources stay silent.
+    const silent = defaultConfig("global")
+    silent.agents.qa.permissions = [
+      { action: "edit", resource: "taskset *", effect: "allow" },
+      { action: "shell", resource: "taskset-foo *", effect: "allow" },
+    ]
+    expect(configWarnings(silent)).toEqual([])
   })
 
   it("strictly types twinMode and twinHidden", () => {
@@ -274,6 +304,51 @@ describe("config", () => {
       parseConfig({ ...base, fallbackPolicy: { maxRetries: 99, retryDelaySeconds: 1e21, stallTimeoutMinutes: 5000 } })
         ?.fallbackPolicy,
     ).toEqual({ maxRetries: 10, retryDelaySeconds: 3600, stallTimeoutMinutes: 120 })
+  })
+
+  it("warns when an overlay tries to loosen a trailing guard", () => {
+    // designer: a question allow is shadowed by the trailing question deny
+    const d = defaultConfig("global")
+    d.agents.designer.permissions = [{ action: "question", resource: "approve_*", effect: "allow" }]
+    expect(configWarnings(d).some((w) => w.startsWith("designer:") && w.includes("question"))).toBe(true)
+    // reviewer: a shell allow is shadowed by the trailing shell deny
+    const r = defaultConfig("global")
+    r.agents.reviewer.permissions = [{ action: "shell", resource: "safe *", effect: "allow" }]
+    expect(configWarnings(r).some((w) => w.startsWith("reviewer:") && w.includes("shell"))).toBe(true)
+    // planner: a question allow is shadowed by the trailing question deny
+    const p = defaultConfig("global")
+    p.agents.planner.permissions = [{ action: "question", resource: "*", effect: "allow" }]
+    expect(configWarnings(p).some((w) => w.startsWith("planner:") && w.includes("question"))).toBe(true)
+    // qa shell allows are legitimate (no trailing shell guard) and stay silent
+    const q = defaultConfig("global")
+    q.agents.qa.permissions = [{ action: "shell", resource: "vm/vm-ssh.sh *", effect: "allow" }]
+    expect(configWarnings(q)).toEqual([])
+  })
+
+  it("defaults the planner report interval to 60 minutes", () => {
+    const c = defaultConfig("global")
+    expect(c.agents.planner.reportIntervalMinutes).toBe(60)
+  })
+
+  it("parses planner.reportIntervalMinutes and degrades invalid values to the default (config predating it stays valid)", () => {
+    expect(parseConfig({ scope: "global", agents: { planner: { model: "a/b", reportIntervalMinutes: 15 } } })?.agents.planner.reportIntervalMinutes).toBe(15)
+    // Absent field (a config predating it) parses to the default.
+    expect(parseConfig({ scope: "global", agents: { planner: { model: "a/b" } } })?.agents.planner.reportIntervalMinutes).toBe(60)
+    for (const bad of [-1, 0.5, "ten", null, true]) {
+      expect(
+        parseConfig({ scope: "global", agents: { planner: { model: "a/b", reportIntervalMinutes: bad } } })?.agents.planner
+          .reportIntervalMinutes,
+      ).toBe(60)
+    }
+  })
+
+  it("clamps planner.reportIntervalMinutes to 1..480 (0 keeps its intent, huge values degrade to the cap)", () => {
+    const planner = (reportIntervalMinutes: unknown) =>
+      parseConfig({ scope: "global", agents: { planner: { model: "a/b", reportIntervalMinutes } } })?.agents.planner
+        .reportIntervalMinutes
+    expect(planner(0)).toBe(1)
+    expect(planner(2000)).toBe(480)
+    expect(planner(1e21)).toBe(480)
   })
 
   it("warns when maxRetries is 0 while fallback twins exist, and not otherwise", () => {

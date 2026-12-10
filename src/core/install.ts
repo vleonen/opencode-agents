@@ -90,7 +90,7 @@ export function install(opts: InstallOptions): InstallReport {
         files.push({ fileName: r.fileName, action: "unchanged" })
       } else {
         ensureDir()
-      fs.writeFileSync(target, r.content)
+        fs.writeFileSync(target, r.content)
         files.push({ fileName: r.fileName, action: "updated" })
       }
       manifest.files[r.fileName] = newHash

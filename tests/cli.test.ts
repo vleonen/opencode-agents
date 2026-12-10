@@ -148,6 +148,55 @@ describe("CLI", () => {
     expect(fs.existsSync(path.join(globalDir, "opencode-agents.json"))).toBe(false)
   })
 
+  it("sets the planner report interval via --set and renders it into the planner agent", () => {
+    const globalDir = tmp("opencode-agents-global-")
+    const r = run(
+      ["init", "--non-interactive", "--set", `planner.reportIntervalMinutes=${"9".repeat(310)}`],
+      { OPENCODE_CONFIG_DIR: globalDir },
+    )
+    expect(r.status).toBe(0)
+    // Overlong numeral clamps to the cap at set time, like the config parse.
+    expect(r.stdout).toContain("planner report interval: 480 minutes")
+    const cfg = JSON.parse(fs.readFileSync(path.join(globalDir, "opencode-agents.json"), "utf8")) as {
+      agents: { planner: { reportIntervalMinutes: number } }
+    }
+    expect(cfg.agents.planner.reportIntervalMinutes).toBe(480)
+    const plannerMd = fs.readFileSync(path.join(globalDir, "agent", "planner.md"), "utf8")
+    expect(plannerMd).toContain("REPORT_INTERVAL_MINUTES = 480")
+    expect(plannerMd).not.toContain("{{REPORT_INTERVAL}}")
+
+    // In-range and below-range values: 15 is kept, 0 clamps to the minimum.
+    const globalDir2 = tmp("opencode-agents-global-")
+    const r2 = run(
+      ["init", "--non-interactive", "--set", "planner.reportIntervalMinutes=15", "--set", "qa.reportIntervalMinutes=0"],
+      { OPENCODE_CONFIG_DIR: globalDir2 },
+    )
+    expect(r2.status).toBe(0)
+    const cfg2 = JSON.parse(fs.readFileSync(path.join(globalDir2, "opencode-agents.json"), "utf8")) as {
+      agents: { planner: { reportIntervalMinutes: number }; qa: { reportIntervalMinutes: number } }
+    }
+    expect(cfg2.agents.planner.reportIntervalMinutes).toBe(15)
+    expect(cfg2.agents.qa.reportIntervalMinutes).toBe(1)
+    const plannerMd2 = fs.readFileSync(path.join(globalDir2, "agent", "planner.md"), "utf8")
+    expect(plannerMd2).toContain("REPORT_INTERVAL_MINUTES = 15")
+  })
+
+  it("rejects invalid reportIntervalMinutes --set values", () => {
+    const globalDir = tmp("opencode-agents-global-")
+    for (const expr of [
+      "planner.reportIntervalMinutes=-1",
+      "planner.reportIntervalMinutes=",
+      "planner.reportIntervalMinutes=1.5",
+      "planner.reportIntervalMinutes=1e2",
+      "planner.reportIntervalMinutes=ten",
+      "qa.reportIntervalMinutes.nested=1",
+    ]) {
+      const r = run(["init", "--non-interactive", "--set", expr], { OPENCODE_CONFIG_DIR: globalDir })
+      expect(r.status).toBe(2)
+    }
+    expect(fs.existsSync(path.join(globalDir, "opencode-agents.json"))).toBe(false)
+  })
+
   it("shows the fallback policy in inspect output", () => {
     const globalDir = tmp("opencode-agents-global-")
     run(["init", "--non-interactive", "--set", "fallbackPolicy.retryDelaySeconds=0"], { OPENCODE_CONFIG_DIR: globalDir })

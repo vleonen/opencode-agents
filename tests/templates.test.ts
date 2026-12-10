@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { defaultConfig } from "../src/core/config"
-import { POLICY_TEMPLATE } from "../src/generated/agents"
+import { AGENT_TEMPLATES, POLICY_TEMPLATE } from "../src/generated/agents"
 import { renderPolicy, renderTemplates } from "../src/core/templates"
 
 describe("renderTemplates", () => {
@@ -91,6 +91,38 @@ describe("renderTemplates", () => {
     expect(gate).toBeGreaterThan(-1)
     expect(firstAllow).toBeGreaterThan(gate)
     expect(guard).toBeGreaterThan(firstAllow)
+  })
+
+  it("keeps qa hardware-aware: lscpu is allowed, taskset always asks after overlays", () => {
+    for (const file of ["qa.md", "qa-fallback.md"]) {
+      const qa = rendered.find((r) => r.fileName === file)?.content ?? ""
+      const lscpu = qa.indexOf('"lscpu *": allow')
+      const tasksetAsk = qa.indexOf('"taskset *": ask')
+      const guard = qa.indexOf('"rm -rf /": deny')
+      expect(lscpu).toBeGreaterThan(-1)
+      // The always-ask rule sits in the defensive tail: after the overlay slot,
+      // before the destructive guards.
+      expect(tasksetAsk).toBeGreaterThan(lscpu)
+      expect(tasksetAsk).toBeLessThan(guard)
+      expect(qa).toContain("Workload classes and exclusive runs")
+      expect(qa).toContain("machine: <N> cores, <M> MiB free, load <x>")
+      expect(qa).toContain("exclusive: yes")
+      expect(qa).toContain("exclusive: deferred (machine busy)")
+      // A permissive overlay cannot widen taskset: the tail ask wins on position,
+      // not just on same-resource collapse.
+      const cfg = defaultConfig("global")
+      cfg.agents.qa.permissions = [{ action: "shell", resource: "*", effect: "allow" }]
+      const wide = renderTemplates(cfg).find((r) => r.fileName === file)?.content ?? ""
+      const bash = wide.slice(wide.indexOf("\n  bash:\n"), wide.indexOf("\n  edit:\n"))
+      expect(bash.indexOf('"*": allow')).toBeGreaterThan(-1)
+      expect(bash.indexOf('"taskset *": ask')).toBeGreaterThan(bash.indexOf('"*": allow'))
+    }
+    // A same-resource overlay collapses to the template's tail ask.
+    const cfg = defaultConfig("global")
+    cfg.agents.qa.permissions = [{ action: "shell", resource: "taskset *", effect: "allow" }]
+    const qa = renderTemplates(cfg).find((r) => r.fileName === "qa.md")?.content ?? ""
+    expect(qa).toContain('"taskset *": ask')
+    expect(qa).not.toContain('"taskset *": allow')
   })
 
   it("injects configured overlays into both the agent and its twin, before the guards", () => {
@@ -237,6 +269,199 @@ describe("renderTemplates", () => {
     expect(editGroup).not.toContain('".opencode/plans/**": allow')
   })
 
+  it("plans concurrency from the qa machine profile (MAX_INFLIGHT, exclusive runs)", () => {
+    for (const file of ["planner.md", "planner-fallback.md"]) {
+      const planner = rendered.find((r) => r.fileName === file)?.content ?? ""
+      expect(planner).toContain("## Concurrency and hardware budget")
+      expect(planner).toContain("MAX_INFLIGHT = min(4, max(1, floor(cores / 2)))")
+      expect(planner).toContain("the workload class (parallel | exclusive)")
+      expect(planner).toContain("machine: <N> cores, <M> MiB free, load <x>")
+      expect(planner).toContain("`exclusive: yes`")
+      // Exclusive serialization and the sequential fallback are pinned, not implied.
+      // Whitespace-normalized: the template wraps these phrases across lines.
+      const flat = planner.replace(/\s+/g, " ")
+      expect(flat).toContain("dispatches only when nothing else is in flight")
+      expect(flat).toContain("stay sequential (MAX_INFLIGHT = 1)")
+    }
+  })
+
+  it("renders the planner report interval and ETA protocol", () => {
+    for (const file of ["planner.md", "planner-fallback.md"]) {
+      const planner = rendered.find((r) => r.fileName === file)?.content ?? ""
+      const flat = planner.replace(/\s+/g, " ")
+      expect(planner).toContain("REPORT_INTERVAL_MINUTES = 60")
+      expect(flat).toContain("eta: pending (no completed tasks yet)")
+      expect(flat).toContain("started: <ISO-8601 UTC>")
+      expect(flat).toContain("finished: <ISO-8601 UTC>")
+      expect(planner).not.toContain("{{REPORT_INTERVAL}}")
+    }
+    const cfg = defaultConfig("global")
+    cfg.agents.planner.reportIntervalMinutes = 15
+    const planner = renderTemplates(cfg).find((r) => r.fileName === "planner.md")?.content ?? ""
+    expect(planner).toContain("REPORT_INTERVAL_MINUTES = 15")
+  })
+
+  it("documents the turn-value, clock, dead-letter, ETA and dispatch contracts", () => {
+    for (const file of ["planner.md", "planner-fallback.md"]) {
+      const planner = rendered.find((r) => r.fileName === file)?.content ?? ""
+      const flat = planner.replace(/\s+/g, " ")
+      expect(flat).toContain("### Turn-value contract")
+      expect(flat).toContain("EMPTY_BOUNDARY_LIMIT = 3")
+      expect(flat).toContain("wait turn, not an empty boundary")
+      expect(flat).toContain("consecutive empty-boundary count")
+      expect(flat).toContain("file timestamps, where visible at all, are local wall time, not UTC")
+      expect(flat).toContain("dead letters and never surface")
+      expect(flat).toContain("beyond the class's measured envelope (2x its rolling mean")
+      expect(flat).toContain("re-plan of the remaining work")
+      expect(flat).toContain("File authority outranks worker prose")
+      expect(flat).toContain("one-shot qa probe")
+      expect(flat).toContain("Gate edits on no-live-regress")
+      expect(flat).toContain("long-blocking")
+      expect(flat).toContain("pre-flight")
+      expect(flat).toContain("push to any remote other than the project's designated remote")
+      expect(flat).toContain("asking the parent for exactly one")
+      expect(flat).toContain("never sets session tags")
+      expect(flat).toContain("never calls the `question` tool")
+      expect(flat).toContain("Never emit tick, heartbeat, reminder, or status prompts to the user")
+      expect(flat).toContain("Agent not found")
+      expect(flat).toContain("never re-act, never re-launch")
+      expect(flat).toContain("route every dispatch through `general` until the catalog is restored")
+      expect(flat).toContain("never counted against a task's three recovery attempts")
+      expect(flat).toContain("Adopting a dead predecessor's dispatches")
+      expect(flat).toContain("collection, not a recovery attempt")
+    }
+  })
+
+  describe("planner wake contract", () => {
+    const plannerFiles = ["planner.md", "planner-fallback.md"]
+    const renderedPlanners = () =>
+      plannerFiles.map((f) => rendered.find((r) => r.fileName === f)?.content ?? "")
+
+    it("renders the four-state grammar in the planner and its twin", () => {
+      for (const planner of renderedPlanners()) {
+        const flat = planner.replace(/\s+/g, " ")
+        expect(planner).toContain("PLANNER-STATUS: WAIT | CONTINUE | COMPLETE | BLOCKED")
+        expect(planner).toContain("in-flight: <")
+        expect(planner).toContain("wake-at: <ISO-8601 UTC>")
+        expect(planner).toContain("ask: parent-utc | parent-confirm <one line> | user <one line>")
+        expect(planner).toContain("## The machine")
+        expect(planner).toContain("### Settle rule")
+        expect(planner).toContain("### Turn-value contract")
+        expect(planner).toContain("protocol: 2")
+        expect(planner).toContain("state: WAIT")
+        expect(planner).toContain("WATCHDOG <")
+        expect(planner).toContain("WAKE_FLOOR_MINUTES = 5")
+        expect(planner).toContain("DEFAULT_ENVELOPE_MINUTES = 15")
+        expect(planner).toContain("PROBE_ENVELOPE_MINUTES = 3")
+        expect(planner).toContain("EMPTY_BOUNDARY_LIMIT = 3")
+        expect(flat).toContain("until: pending")
+        expect(flat).toContain("Never compute a deadline from a stale anchor")
+        expect(flat).toContain("never later than report-anchor + REPORT_INTERVAL_MINUTES")
+      }
+    })
+
+    it("retires the busy-wait protocol", () => {
+      const banned = [
+        "immediately when dispatches are in flight",
+        "a wait turn: flush the backlog, report CONTINUE",
+        "Wait one more boundary",
+        "wait one further boundary",
+        "per boundary",
+        "current: <",
+        "slice boundar",
+      ]
+      for (const planner of renderedPlanners()) {
+        for (const phrase of banned) expect(planner).not.toContain(phrase)
+      }
+    })
+
+    it("guards the probe behind CHECK", () => {
+      for (const planner of renderedPlanners()) {
+        const flat = planner.replace(/\s+/g, " ")
+        expect(flat).toContain("`in-flight` → `check` is the only edge that may dispatch a probe")
+      }
+    })
+
+    it("renders the state-driven parent rule", () => {
+      const policy = renderPolicy(defaultConfig("global"))
+      const flat = policy.replace(/\s+/g, " ")
+      for (const phrase of [
+        "do not resume it on this idle",
+        "Arm its watchdog",
+        "WATCHDOG <",
+        "never to the main session",
+        "wake-at",
+        "ADOPT",
+        "is a wait, whatever its status token",
+        "silent by design, not stalled",
+        "cannot launch subagents",
+      ]) {
+        expect(flat).toContain(phrase)
+      }
+      for (const phrase of [
+        "immediately if its report lists dispatches in flight",
+        "re-invoke when its report lands",
+        "If a timed checkpoint is genuinely unavoidable",
+      ]) {
+        expect(flat).not.toContain(phrase)
+      }
+    })
+
+    it("keeps the planner clockless and gated", () => {
+      // Raw template: gate ordering and the clockless envelope, primary and twin.
+      for (const fileName of plannerFiles) {
+        const raw = AGENT_TEMPLATES.find((t) => t.fileName === fileName)?.content ?? ""
+        const idxEditDeny = raw.indexOf('{action: edit, resource: "*", effect: deny}')
+        const idxShellDeny = raw.indexOf('{action: shell, resource: "*", effect: deny}')
+        const idxSubAllow = raw.indexOf('{action: subagent, resource: "*", effect: allow}')
+        const idxOverrides = raw.indexOf("# {{PERMISSION_OVERRIDES}}")
+        const idxQuestionDeny = raw.indexOf('{action: question, resource: "*", effect: deny}')
+        expect(idxEditDeny).toBeGreaterThan(-1)
+        expect(idxShellDeny).toBeGreaterThan(idxEditDeny)
+        expect(idxSubAllow).toBeGreaterThan(idxShellDeny)
+        expect(idxOverrides).toBeGreaterThan(idxSubAllow)
+        expect(idxQuestionDeny).toBeGreaterThan(idxOverrides)
+        // The question deny is the last rule line before the closing delimiter.
+        const ruleLines = raw.split("\n").filter((l) => l.trim().startsWith("- {action:"))
+        expect(ruleLines.length).toBeGreaterThan(0)
+        expect(ruleLines[ruleLines.length - 1]).toContain("question")
+        // No clock or scheduler primitives in the permission envelope.
+        for (const tool of ["sleep", "date", "automation", "execute"]) {
+          expect(ruleLines.join("\n")).not.toContain(tool)
+        }
+      }
+      // Rendered: the V1 map keeps the scalar question deny as its last line.
+      for (const planner of renderedPlanners()) {
+        const permissionBody = planner.slice(
+          planner.indexOf("\npermission:\n"),
+          planner.indexOf("\n---\n"),
+        )
+        const lines = permissionBody.trimEnd().split("\n")
+        expect(lines[lines.length - 1]).toBe("  question: deny")
+      }
+    })
+  })
+
+  it("denies the question tool for every role and twin, non-overridable", () => {
+    // `question` is a scalar-typed V1 permission key: the deny must render as
+    // `  question: deny`, not as a nested pattern map — a nested map makes the
+    // whole frontmatter invalid and the runtime skips the agent file.
+    const questionScalar = (content: string): string | null =>
+      content.match(/^ {2}question: (allow|ask|deny)$/m)?.[0] ?? null
+    for (const r of rendered) {
+      expect(questionScalar(r.content)).toBe("  question: deny")
+    }
+    // A same-resource overlay collapses to the template's scalar deny.
+    const cfg = defaultConfig("global")
+    cfg.agents.qa.permissions = [{ action: "question", resource: "*", effect: "allow" }]
+    const qa = renderTemplates(cfg).find((r) => r.fileName === "qa.md")?.content ?? ""
+    expect(questionScalar(qa)).toBe("  question: deny")
+    const cfg2 = defaultConfig("global")
+    cfg2.agents.planner.permissions = [{ action: "question", resource: "*", effect: "allow" }]
+    const planner = renderTemplates(cfg2).find((r) => r.fileName === "planner.md")?.content ?? ""
+    expect(questionScalar(planner)).toBe("  question: deny")
+  })
+
   it("keeps security read-only: its denies are guards after an edit grant", () => {
     const cfg = defaultConfig("global")
     cfg.agents.security.modifyRoots = ["."]
@@ -281,6 +506,18 @@ describe("renderTemplates", () => {
     expect(policy).toContain("| `reviewer` | `reviewer-fallback` |")
     expect(policy).toContain("| `planner` | `planner-fallback` |")
     expect(policy).toContain("| `security` | `security-fallback` |")
+    const flatPolicy = policy.replace(/\s+/g, " ")
+    expect(flatPolicy).toContain("dead letters")
+    expect(flatPolicy).toContain("nothing collected and nothing in flight")
+    expect(flatPolicy).toContain("from that rule only when no task can proceed")
+    expect(flatPolicy).toContain("overrun-confirmation or timestamp request")
+    expect(flatPolicy).toContain("must carry the current UTC time")
+    expect(flatPolicy).toContain("never via session tags or user-facing questions")
+    expect(flatPolicy).toContain("relaunch the slice through `general`")
+    expect(flatPolicy).toContain("survive the restart")
+    expect(flatPolicy).toContain("handle once, ignore the rest")
+    expect(flatPolicy).toContain('Never inject status, heartbeat, or "tick" prompts into the main session')
+    expect(flatPolicy).not.toContain("an automation tick that re-sends the resume prompt")
     expect(policy).not.toContain("qa-fallback")
     expect(policy).not.toContain("{{")
   })

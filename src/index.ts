@@ -143,7 +143,9 @@ async function heal(projectDir: string | undefined, ctx?: AgentsV2Context): Prom
     writePolicy: true,
   })
   const changed = report.files.some((f) => f.action !== "unchanged") || report.policy !== "unchanged"
-  if (changed) log("info", `installed from ${found.path}: ${summarizeReport(report.files, report.policy)}`)
+  if (changed) {
+    log("warn", `installed from ${found.path}: ${summarizeReport(report.files, report.policy)} — agent files changed; restart OpenCode so the catalog reloads (new launches can fail with "Agent not found" until then)`)
+  }
   if (ctx) await warnUnavailable(ctx, found.config)
 }
 

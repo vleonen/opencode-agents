@@ -6,6 +6,9 @@ model: {{FALLBACK_MODEL}}
 permissions:
   # --- project/user permission overlays (rendered from opencode-agents.json) ---
   # {{PERMISSION_OVERRIDES}}
+  # --- workers NEVER prompt the user: questions bypass the orchestrator;
+  # blocked/complete is signaled in the report, not via a menu
+  - {action: question, resource: "*", effect: deny}
   # --- read-only guards LAST so no overlay can grant edit/shell/subagent ---
   - {action: edit, resource: "*", effect: deny}
   - {action: shell, resource: "*", effect: deny}

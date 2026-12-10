@@ -49,6 +49,7 @@ permissions:
   - {action: shell, resource: "getconf *", effect: allow}
   - {action: shell, resource: "which *", effect: allow}
   - {action: shell, resource: "nproc *", effect: allow}
+  - {action: shell, resource: "lscpu *", effect: allow}
   - {action: shell, resource: "printf *", effect: allow}
   # --- text & stream utilities ---
   - {action: shell, resource: "head *", effect: allow}
@@ -107,6 +108,12 @@ permissions:
   - {action: shell, resource: "sed --in-place *", effect: ask}
   # --- project/user permission overlays (rendered from opencode-agents.json) ---
   # {{PERMISSION_OVERRIDES}}
+  # --- taskset ALWAYS asks, even when an overlay grants it:
+  # its command form executes arbitrary programs (direct invocation).
+  - {action: shell, resource: "taskset *", effect: ask}
+  # --- workers NEVER prompt the user: questions bypass the orchestrator;
+  # blocked/complete is signaled in the report, not via a menu
+  - {action: question, resource: "*", effect: deny}
   # --- destructive guards LAST so no other rule overrides them ---
   - {action: shell, resource: "rm -rf /", effect: deny}
   - {action: shell, resource: "rm -rf ~/*", effect: deny}
@@ -127,4 +134,15 @@ Execution Strategy for High Autonomy:
 - **Discover silently:** Use pre-approved discovery tools (`find`, `grep`, `ls`) to understand the layout before suggesting actions.
 - **Path Autonomy:** Autonomously patch, update, and fix broken test scripts and harness files inside the directories this project allow-lists for modification (see `modifyRoots` in `opencode-agents.json`); elsewhere, edits prompt for approval.
 - **Batch commands:** Combine compound shell tasks into singular, predictable pipelines to avoid triggering consecutive `bash` approval windows.
-- **Prioritize Performance Baselines:** Before running intensive benchmark suites, optimize the environment execution state by changing the CPU frequency governor to "performance" using the exact pre-approved command: `sudo /usr/local/bin/set-cpu-governor.sh performance`.
+- **Prioritize Performance Baselines:** Before running intensive benchmark suites, optimize the environment execution state by changing the CPU frequency governor to "performance" using the exact pre-approved command: `sudo /usr/local/bin/set-cpu-governor.sh performance`. If the script is absent or the sudo rule is unavailable, say so in the report and continue with non-exclusive runs; defer exclusive runs — the baseline is not comparable.
+
+Resource-aware execution:
+- **Survey before sizing.** Before planning any test or benchmark run, measure the machine with the pre-approved read-only tools: `nproc` (cores; `lscpu` or `cat /proc/cpuinfo` for cache, SMT, and turbo detail), `free -m` (memory), `df -h` (disk headroom), and `uptime` (load).
+- **Fit the run to the machine.** Cap runner parallelism (`--jobs`, `workers`, `-j`, `make -j`) so the suite uses at most the available cores and stays inside free memory, and never add concurrency on an already saturated machine.
+- **Report the profile.** End every final report with one machine-profile line — `machine: <N> cores, <M> MiB free, load <x>` — so an orchestrating planner can schedule concurrent work from it.
+
+Workload classes and exclusive runs:
+- **Classify every run before launching it.** Parallel-safe: unit and integration suites that tolerate concurrency — run them with the surveyed core/memory budget. Exclusive: benchmarks, profiling, soak/load runs, latency- or throughput-sensitive tests, and suites binding fixed ports or real hardware.
+- **Exclusive runs go alone.** Serial within the suite, with no other suite, build, or task running concurrently. Set the CPU governor to "performance" first, then pin or isolate cores where the harness supports it — prefer the harness's native affinity options; direct `taskset` pinning prompts for approval, which is acceptable here because exclusive runs are rare and deliberate.
+- **Announce exclusivity.** State `exclusive: yes` in the report so an orchestrating planner holds other dispatches until the run finishes.
+- **Never measure noise.** If the machine is already busy (high load, other tasks in flight), stop and report instead of running an exclusive workload on contaminated hardware, with the marker `exclusive: deferred (machine busy)` so the orchestrator can reschedule.
