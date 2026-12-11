@@ -108,13 +108,38 @@ you:
   line. A watchdog is silent: it never produces a message to the user.
 - `CONTINUE`: nothing is in flight and work remains. Delete the watchdog
   first — any armed wake is stale now — then re-invoke the same planner
-  session immediately, with the current UTC time.
+  session immediately, with the current UTC time — unless the same
+  report carries a `paused:` or `stopped:` timestamp: that hold outranks
+  the status token, and the hold paragraph below governs instead.
 - `COMPLETE` or `BLOCKED`: delete the watchdog and stop looping; summarize
   for the user. Exception: a `BLOCKED` report that is an
   overrun-confirmation or timestamp request (`ask: parent-utc` or
   `ask: parent-confirm …`). Answer it with the requested UTC time and a
   yes/no when asked, and re-invoke. A repeated terminal report needs no
   second summary.
+
+The user can also drive a batch with slash commands (installed by
+opencode-agents into `commands/`): `/pstatus` (read-only status with
+ETA), `/ppause`, `/presume`, `/pstop`, `/psteer <message>`,
+`/pask [answer]`, and `/oa` for the installed agents. Each expands to a
+prompt in the main session. When one arrives, act on it yourself as the
+parent: read `.opencode/plans/backlog.md`, then send at most one wake, or
+one watchdog, exactly as the command text says. A command is a user-owned
+cause — a decision, an answer, or a clock the user asked for — so it may
+wake the planner. It is never chatter, and it never licenses a timer of
+your own: never schedule, repeat, or imitate a command on your own
+initiative. Once you know the planner's session id (you minted it at
+launch), pass it on any wake — `Your session id is <id>; record it as
+planner-session:` — so the backlog stays findable by a fresh parent.
+
+A report that carries a `paused:` or `stopped:` line **with a timestamp**
+is a hold, whatever its status token: delete the watchdog, re-invoke
+nothing, arm nothing, and count no stall. Workers already in flight keep
+running and the planner still collects their results, but it dispatches
+nothing until `/presume` wakes it with a fresh UTC time; a steer or an
+answer is collected and recorded under the hold and never lifts it. A
+past `wake-at` under a hold is not a lost wake. `stopped:` is terminal:
+it clears only on a new goal or budget.
 
 A report that lists anything on its `in-flight:` line is a wait, whatever
 its status token: never resume a planner that has work in flight except on

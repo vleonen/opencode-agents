@@ -357,6 +357,22 @@ describe("renderTemplates", () => {
         expect(flat).toContain("until: pending")
         expect(flat).toContain("Never compute a deadline from a stale anchor")
         expect(flat).toContain("never later than report-anchor + REPORT_INTERVAL_MINUTES")
+        // Hold contract: paused/stopped are header facts, not resting states.
+        expect(planner).toContain("ask: none")
+        expect(planner).toContain("paused: none")
+        expect(planner).toContain("stopped: none")
+        expect(flat).toContain("never resting states — `state:` still comes from the settle rule")
+        expect(flat).toContain("the gate is closed")
+        expect(flat).toContain("a report carrying a hold timestamp is a hold")
+        expect(flat).toContain("record `paused: <UTC>`")
+        expect(flat).toContain("clear `paused:`; move the budget end later")
+        expect(flat).toContain("record `stopped: <UTC>`")
+        expect(flat).toContain("the hold travels with the backlog")
+        // ETA persistence: the report's eta is copied into the header.
+        expect(flat).toContain("copies the report's eta line")
+        // Keyword wakes from the shortcut commands.
+        expect(flat).toContain("Parent wakes open with a keyword")
+        expect(flat).toContain("Current time is <ISO-8601 UTC>")
       }
     })
 
@@ -404,6 +420,20 @@ describe("renderTemplates", () => {
         "If a timed checkpoint is genuinely unavoidable",
       ]) {
         expect(flat).not.toContain(phrase)
+      }
+      // Shortcut commands and holds in the parent rule.
+      for (const phrase of [
+        "/pstatus",
+        "/ppause",
+        "/presume",
+        "/pstop",
+        "/psteer <message>",
+        "/pask [answer]",
+        "is a hold, whatever its status token",
+        "never schedule, repeat, or imitate a command",
+        "not a lost wake. `stopped:` is terminal",
+      ]) {
+        expect(flat).toContain(phrase)
       }
     })
 

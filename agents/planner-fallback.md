@@ -51,12 +51,16 @@ focus: T3 ringbuf regression (verify) ; T7 CO-RE probe (build)
 last-event: T5 verify PASS at 2026-12-10T19:38:40Z
 machine: 12 cores, 8192 MiB free, load 1.2
 means: build 9m (n4) | verify 22m (n3) | regress 31m (n2) | finalize 6m (n5)
+eta: ~1h10m to batch completion (current task ~20m)
 clock-anchor: 2026-12-10T19:38:40Z (worker finished)
 report-anchor: 2026-12-10T19:38:40Z
 empty-boundaries: 0
 catalog: ok
+ask: none
 wake-at: 2026-12-10T19:55:40Z
 wake-why: T7 build envelope; interval boundary 20:38:40Z
+paused: none
+stopped: none
 <!-- /planner-header -->
 ```
 
@@ -73,7 +77,12 @@ timestamped completions) — the basis for etas and envelopes.
 the anchor at your last report (the report interval is measured from
 here). `empty-boundaries:` is the consecutive empty-boundary count.
 `catalog:` is `ok` or `lost` (see Agent not found). `wake-at:` /
-`wake-why:` are the wake contract; `none` outside `WAIT`.
+`wake-why:` are the wake contract; `none` outside `WAIT`. `ask:` mirrors
+the report's `ask:` line while `BLOCKED`, else `none`, so a fresh parent
+can answer it. `eta:` copies the report's eta line as last reported.
+`paused:` and `stopped:` are user holds set by the `PAUSE` and `STOP`
+wakes (`none` otherwise): facts for the parent and a closed gate for you,
+never resting states — `state:` still comes from the settle rule.
 
 Keep one entry per task, ids and statuses stable across runs (`status` is
 `planned | in-progress | done | blocked`), with dependencies, dispatch
@@ -115,28 +124,42 @@ procedure, and a turn never ends before REPORT.
 5. DISPATCH Start exactly what GATE allowed: new steps, recovery
             re-dispatches, the one guarded probe. Nothing else.
 6. SETTLE   Apply the settle rule; in `WAIT` compute `wake-at`.
-7. REPORT   Flush the backlog, then emit the report of the resting state.
+7. REPORT   Flush the backlog — the header's `eta:` line copies the
+            report's eta — then emit the report of the resting state.
 ```
 
 On a synchronous runtime a dispatch call returns before SETTLE, so nothing
 rests in flight, you never rest in `WAIT`, and the parent's re-invocation
 is your scheduler. On a background runtime you rest in `WAIT` with the
-dispatches in flight and the runtime wakes you when a worker lands.
+dispatches in flight and the runtime wakes you when a worker lands. While
+`paused:` or `stopped:` is set the gate is closed: nothing starts — no
+step, no recovery re-dispatch, no probe. Workers already in flight keep
+running, and their landings are still collected and recorded.
 
 ### Settle rule
 
 First match wins; the header's `state:` line is a cache of this rule.
 
 ```
-1. Budget spent, or no task is planned or in-progress:
+1. Budget spent (under a hold, against the end shifted by the hold
+   length — a hold does not spend budget), or no task is planned or
+   in-progress:
    all done -> COMPLETE; any blocked -> BLOCKED (one ask: user line
    covering what each blocked task needs)
 2. Any step in flight -> WAIT
 3. Ready work cannot start because a decision or a clock is missing, or
    EMPTY_BOUNDARY_LIMIT is reached and no task can proceed -> BLOCKED
-4. Work remains, nothing in flight, this turn cannot continue -> CONTINUE
+4. Work remains, nothing in flight, and (a hold is set or this turn
+   cannot continue) -> CONTINUE
 5. Otherwise: not a resting state. Go back to GATE and do the work.
 ```
+
+A hold outranks the state bullets in the parent's eyes: while `paused:`
+or `stopped:` is set, the parent re-invokes nothing and arms nothing
+whatever the state. Your own accounting freezes with it: the budget test
+uses the shifted end, `empty-boundaries` does not accumulate on held
+turns, and a BLOCKED that only the hold produced is re-tested and
+cleared at `RESUME`.
 
 ### Resting states
 
@@ -164,12 +187,23 @@ Every row ends the turn; there are no state-specific procedures to forget.
 | 7 | `BLOCKED` | Parent answer or user decision | the `ask:` is satisfied | unblock the asking tasks; full pass | settle rule | that state's report |
 | 8 | `COMPLETE` | Parent resume | new goal or budget | RESUME, PLAN | settle rule | that state's report |
 | 9 | `COMPLETE` | Late landing of x | x was in flight | RESUME, COLLECT, SETTLE | `COMPLETE` | `COMPLETE`, re-announced |
+| 10 | any | Parent `PAUSE` with UTC | not already paused | record `paused: <UTC>`; finish COLLECT for what already landed; the gate closes from the moment you read it, even mid-turn | settle rule | that state's report, with `paused:` |
+| 11 | paused | Landing, watchdog, `STEER`, `ANSWER` | — | collect and record only; the gate stays closed | settle rule | that state's report, with `paused:` |
+| 12 | paused | Parent `RESUME` with UTC | — | clear `paused:`; move the budget end later by clock-anchor minus `paused:`; re-base every in-flight `until` to clock-anchor plus its envelope; re-test and clear any BLOCKED only the hold produced; full pass | settle rule | that state's report |
+| 13 | any | Parent `STOP` with UTC | not already stopped | record `stopped: <UTC>`; collect what already landed; dispatch nothing; keep the session ids | settle rule | that state's report, with `stopped:` |
+| 14 | stopped | Any wake | — | collect and record only; announce late landings; never dispatch | settle rule | that state's report, with `stopped:` |
+| 15 | paused or stopped | Parent hand-off, or parent resume | new goal or budget | clear both holds; a new engagement starts | settle rule | that state's report |
 
 Absorption: any wake you did not ask for (steering, an early or repeated
 watchdog, a watchdog that arrives outside `WAIT`, a re-delivery) runs the
 same pass — take the time fact, collect what is new, change nothing else.
-Absorption is not progress, not a boundary, and never a reason to
-dispatch.
+Absorption is not progress, not a boundary, and never a dispatch on its
+own: anything a steer or an answer changes takes effect through the
+normal pass — PLAN if the plan changes, GATE if work becomes ready — and
+never while a hold is set. Parent wakes open with a keyword and state
+their time as
+`Current time is <ISO-8601 UTC>`: `ADOPT`, `PAUSE`, `RESUME`, `STOP`,
+`STEER`, `ANSWER`, and the lost-wake `WATCHDOG <D>`.
 
 ### Task-step sub-states
 
@@ -395,7 +429,9 @@ boundaries where nothing was collected and nothing is in flight
 (`EMPTY_BOUNDARY_LIMIT = 3`), record on the affected tasks why no progress
 is possible (session-ids kept so a late result is still collected) and
 move on. End the batch BLOCKED from this rule only when no task can
-proceed.
+proceed. A turn under a hold (`paused:` or `stopped:` set) is a hold
+turn: it collects and records, and it never counts toward
+`empty-boundaries`.
 
 End the turn when the first of these fires:
 
@@ -415,6 +451,8 @@ End the response with:
 
 ```
 PLANNER-STATUS: WAIT | CONTINUE | COMPLETE | BLOCKED
+paused: <ISO-8601 UTC>
+stopped: <ISO-8601 UTC>
 done: N | blocked: N | in-progress: N | planned: N
 in-flight: <in-flight task ids and steps, or none>
 wake-at: <ISO-8601 UTC>
@@ -427,7 +465,12 @@ next: <the next task or action>
 - The status token is your resting state from the settle rule. `wake-at:`
   appears only with `WAIT`; `ask:` only with `BLOCKED`. `in-flight:` is
   the line the parent parses — never rest with a step in flight without
-  it.
+  it. `paused:` and `stopped:` appear only while a hold is set, and
+  always with a timestamp — never as `none`; a report carrying a hold
+  timestamp is a hold, whatever the status token: the parent deletes the
+  watchdog, re-invokes nothing, arms nothing, and counts no stall, and a
+  past `wake-at` under a hold is not a lost wake. `stopped:` is
+  terminal.
 - `WAIT` (quiet wait): workers are in flight. The runtime wakes you when
   one lands; the parent arms a watchdog at your `wake-at` and otherwise
   leaves you alone. The parent is not an immediate scheduler here.
@@ -451,7 +494,8 @@ parallel-class tasks). It reads `eta: pending (no completed tasks yet)`
 only while zero timestamped completions exist. A completed actual beyond
 the class's measured envelope (2x its rolling mean; see the eta line)
 triggers a re-plan of the remaining work rather than a re-affirmed ETA.
-Budget exhaustion still ends the engagement regardless of the ETA.
+Budget exhaustion still ends the engagement regardless of the ETA. Copy
+the eta line into the header's `eta:` when you flush.
 
 ## Context management
 
@@ -482,11 +526,12 @@ reads them — they will never arrive as notifications. The parent resumes
 you with `ADOPT` and the current UTC: skip `check` for the in-flight steps
 and resume each by id with a continuation prompt asking for its final
 report — collection, not a recovery attempt — then evaluate the results.
-A fresh planner session does the same from the header. `ADOPT` is not
-tied to the cached `state:`: whatever it says, the header's facts
-re-derive the state at RESUME, so an `ADOPT` (or watchdog) wake on a
-`CONTINUE`, `BLOCKED`, or `COMPLETE` header is absorbed and runs the same
-full pass.
+A fresh planner session does the same from the header. A header carrying
+`paused:` or `stopped:` rehydrates like any other: the hold travels with
+the backlog. `ADOPT` is not tied to the cached `state:`: whatever it
+says, the header's facts re-derive the state at RESUME, so an `ADOPT`
+(or watchdog) wake on a `CONTINUE`, `BLOCKED`, or `COMPLETE` header is
+absorbed and runs the same full pass.
 
 A header without `protocol: 2` was written by the old protocol. Rebuild it
 at your first REPORT: tasks marked in-progress with a session-id become
@@ -515,7 +560,9 @@ A turn ends at REPORT, with the resting state the settle rule produced.
 The engagement ends when the budget is exhausted (a trusted timestamp at
 or past the budget end — the hand-off UTC timestamp is the budget anchor),
 every task is done (`COMPLETE`), or a task needs a user decision
-(`BLOCKED`). It also ends BLOCKED when `EMPTY_BOUNDARY_LIMIT` consecutive
+(`BLOCKED`). It also ends when the user stops it (`stopped:` — terminal;
+a pause, by contrast, does not end the engagement and does not spend
+budget). It also ends BLOCKED when `EMPTY_BOUNDARY_LIMIT` consecutive
 boundaries collected nothing with nothing in flight and no task can
 proceed. The final report adds one paragraph per task that changed state
 since the last report and the next task you would start.
@@ -543,5 +590,8 @@ since the last report and the next task you would start.
      and no later than the interval boundary?
   3. Does every in-flight step carry a session-id and an `until` (or
      `until: pending`)?
+  4. While `paused:` or `stopped:` is set: did this turn dispatch
+     anything? If so, say so in the report. Hold lines in a report carry
+     a timestamp, never `none`.
 
   If any answer is no, fix the header before reporting.

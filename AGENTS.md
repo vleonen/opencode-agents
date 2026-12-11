@@ -11,7 +11,8 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
 ## Source of truth and codegen
 
 - `agents/*.md` and `AGENTS.agents.md` are hand-edited templates.
-- `src/generated/agents.ts` is **generated and committed** by `scripts/gen-agents.mjs` —
+- `src/generated/agents.ts` and `src/generated/commands.ts` are **generated and
+  committed** by `scripts/gen-agents.mjs` —
   never edit by hand.
 - After changing any template: `npm run gen`. `npm test` (via
   `tests/generated.test.ts`) and `prepack` fail when the generated module is stale.
@@ -74,7 +75,7 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
 | `src/index.ts` | Plugin entrypoint — loaded **directly** by OpenCode, not bundled. |
 | `bin/init.ts` | CLI (`init` / `inspect` / `uninstall`); bundled to `dist/bin.mjs`. |
 | `src/core/` | Install/uninstall/inspect, scopes, config + CLI-input parse, policy render + merge, manifest, templates. |
-| `agents/`, `AGENTS.agents.md` | Template sources (see above). |
+| `agents/`, `commands/`, `AGENTS.agents.md` | Template sources (see above). |
 | `docker/` | Verification harnesses (not shipped). |
 | `tests/` | Vitest; each test isolates via a temp `OPENCODE_CONFIG_DIR`. |
 
@@ -97,7 +98,7 @@ via a factory so the arrays are never shared between roles.
 
 ```bash
 npm install
-npm run gen          # regenerate src/generated/agents.ts
+npm run gen          # regenerate src/generated/agents.ts and src/generated/commands.ts
 npm run gen:check    # fail if the generated module is stale
 npm run typecheck
 npm test             # vitest run
@@ -142,6 +143,15 @@ bash docker/check-visibility.sh  # twin mode/hidden behavior on v2
   `orphaned` and left on disk — still a live `mode: subagent` agent, reused when a
   fallback is set again. `--set <role>.fallback=` clears it; `twinMode`/`twinHidden`
   are ignored (warned) without a fallback.
+- Command templates (`commands/*.md`) carry strict format rules the runtimes
+  enforce silently: frontmatter must be exactly one double-quoted `description`
+  (V2 2.0.16 silently drops a bad command file; V1 1.18.31 throws and breaks
+  config load); shell blocks are single-line POSIX and must exit 0 (V2 aborts
+  the command on failure); never put `$ARGUMENTS` or `$<digit>` inside a shell
+  block (arguments are substituted before shell blocks are matched, so it would
+  run as shell). Never use `@` file/agent tokens. Names are flat and short
+  (`pstatus.md` → `/pstatus`): bare English names are shadowed by V2 TUI
+  built-ins.
 - `renderPolicy` always writes the agent-roles section (the agents are always
   installed) and appends the fallback section — split from `AGENTS.agents.md` at
   `<!-- fallback-section -->` — only when at least one role has a fallback.
