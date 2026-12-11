@@ -285,7 +285,7 @@ describe("renderTemplates", () => {
     }
   })
 
-  it("renders the planner report interval and ETA protocol", () => {
+  it("renders the planner report interval and arrival protocol", () => {
     for (const file of ["planner.md", "planner-fallback.md"]) {
       const planner = rendered.find((r) => r.fileName === file)?.content ?? ""
       const flat = planner.replace(/\s+/g, " ")
@@ -293,6 +293,19 @@ describe("renderTemplates", () => {
       expect(flat).toContain("eta: pending (no completed tasks yet)")
       expect(flat).toContain("started: <ISO-8601 UTC>")
       expect(flat).toContain("finished: <ISO-8601 UTC>")
+      expect(planner).toContain("eta: <arrival of the last task, see below>")
+      expect(planner).toContain("eta: 2026-12-10T20:48:40Z (~1h10m from the clock-anchor)")
+      expect(planner).toContain("eta: 2026-12-10T19:44:40Z")
+      expect(planner).toContain("| after: none |")
+      expect(flat).toContain("### Arrival estimates")
+      expect(flat).toContain("An `eta:` value is an arrival")
+      expect(flat).toContain("No arrival is earlier than the clock-anchor")
+      expect(flat).toContain("An `until` is twice the duration")
+      expect(flat).toContain("falling back to the overall mean")
+      expect(flat).toContain("it predicts no recovery, reopen,")
+      expect(planner).not.toContain("to batch completion")
+      expect(planner).not.toContain("current task ~")
+      expect(planner).not.toContain("estimate, see below")
       expect(planner).not.toContain("{{REPORT_INTERVAL}}")
     }
     const cfg = defaultConfig("global")
@@ -370,6 +383,8 @@ describe("renderTemplates", () => {
         expect(flat).toContain("the hold travels with the backlog")
         // ETA persistence: the report's eta is copied into the header.
         expect(flat).toContain("copies the report's eta line")
+        expect(flat).toContain("Write every task's `eta:` line")
+        expect(flat).toContain("records that fact as the step's `from`")
         // Keyword wakes from the shortcut commands.
         expect(flat).toContain("Parent wakes open with a keyword")
         expect(flat).toContain("Current time is <ISO-8601 UTC>")
@@ -385,6 +400,10 @@ describe("renderTemplates", () => {
         "per boundary",
         "current: <",
         "slice boundar",
+        "to batch completion",
+        "current task ~",
+        "estimate, see below",
+        "starts count-based",
       ]
       for (const planner of renderedPlanners()) {
         for (const phrase of banned) expect(planner).not.toContain(phrase)
@@ -411,6 +430,8 @@ describe("renderTemplates", () => {
         "is a wait, whatever its status token",
         "silent by design, not stalled",
         "cannot launch subagents",
+        "an arrival time",
+        "never as a time remaining",
       ]) {
         expect(flat).toContain(phrase)
       }
@@ -418,6 +439,7 @@ describe("renderTemplates", () => {
         "immediately if its report lists dispatches in flight",
         "re-invoke when its report lands",
         "If a timed checkpoint is genuinely unavoidable",
+        "starts count-based",
       ]) {
         expect(flat).not.toContain(phrase)
       }

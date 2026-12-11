@@ -73,10 +73,12 @@ machine: every turn collects, gates, dispatches, and ends with a report. It
 reports at the end of every turn and never rests in a wait longer than
 `planner.reportIntervalMinutes`: its watchdog cuts a quiet wait at the next
 interval boundary, so a progress report and a budget check still land. Each
-report carries an ETA that starts count-based (`eta: pending` before the
-first timestamped completion) and gains wall-clock precision from rolling
-per-class duration means. On a synchronous runtime it never waits: it
-returns at a report trigger and your re-invocation is its scheduler; on a
+report carries an ETA that is an arrival time — the UTC moment the batch is
+expected to finish, `eta: pending` until the first timestamped completion —
+computed from rolling per-class duration means, with one `eta:` per task in
+the backlog for `/pstatus`. Relay it as a clock time, never as a time
+remaining. On a synchronous runtime it never waits: it returns at a report
+trigger and your re-invocation is its scheduler; on a
 background runtime it rests in `WAIT` with dispatches in flight and the
 runtime wakes it when a worker lands. Every turn must land a dispatch
 result, an on-disk verification, changed plan state, an interval report, or
@@ -119,8 +121,8 @@ you:
   second summary.
 
 The user can also drive a batch with slash commands (installed by
-opencode-agents into `commands/`): `/pstatus` (read-only status with
-ETA), `/ppause`, `/presume`, `/pstop`, `/psteer <message>`,
+opencode-agents into `commands/`): `/pstatus` (read-only status with a
+per-task arrival matrix), `/ppause`, `/presume`, `/pstop`, `/psteer <message>`,
 `/pask [answer]`, and `/oa` for the installed agents. Each expands to a
 prompt in the main session. When one arrives, act on it yourself as the
 parent: read `.opencode/plans/backlog.md`, then send at most one wake, or

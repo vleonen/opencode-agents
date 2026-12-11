@@ -13,10 +13,11 @@ a read-only command: report, change nothing.
    opencode-agents is not installed here and stop.
 2. Report each role's model, fallback twin, modifyRoots, and the planner
    report interval; note the agents directory next to the config.
-3. List the shortcut commands: `/pstatus` (batch status with ETA),
-   `/ppause` (hold the batch), `/presume` (resume or take over),
-   `/pstop` (stop for good), `/psteer <message>` (one instruction),
-   `/pask [answer]` (answer a BLOCKED ask), and `/oa` (this overview).
+3. List the shortcut commands: `/pstatus` (batch status with a per-task
+   arrival matrix), `/ppause` (hold the batch), `/presume` (resume or
+   take over), `/pstop` (stop for good), `/psteer <message>` (one
+   instruction), `/pask [answer]` (answer a BLOCKED ask), and `/oa` (this
+   overview).
 
 Never write anything; never wake, prompt, or steer any agent; create,
 pause, resume, or delete no automation.

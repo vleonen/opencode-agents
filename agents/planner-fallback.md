@@ -51,7 +51,7 @@ focus: T3 ringbuf regression (verify) ; T7 CO-RE probe (build)
 last-event: T5 verify PASS at 2026-12-10T19:38:40Z
 machine: 12 cores, 8192 MiB free, load 1.2
 means: build 9m (n4) | verify 22m (n3) | regress 31m (n2) | finalize 6m (n5)
-eta: ~1h10m to batch completion (current task ~20m)
+eta: 2026-12-10T20:48:40Z (~1h10m from the clock-anchor)
 clock-anchor: 2026-12-10T19:38:40Z (worker finished)
 report-anchor: 2026-12-10T19:38:40Z
 empty-boundaries: 0
@@ -79,10 +79,12 @@ here). `empty-boundaries:` is the consecutive empty-boundary count.
 `catalog:` is `ok` or `lost` (see Agent not found). `wake-at:` /
 `wake-why:` are the wake contract; `none` outside `WAIT`. `ask:` mirrors
 the report's `ask:` line while `BLOCKED`, else `none`, so a fresh parent
-can answer it. `eta:` copies the report's eta line as last reported.
-`paused:` and `stopped:` are user holds set by the `PAUSE` and `STOP`
-wakes (`none` otherwise): facts for the parent and a closed gate for you,
-never resting states — `state:` still comes from the settle rule.
+can answer it. `eta:` copies the report's eta line as last reported: the
+batch arrival as of `clock-anchor:`. Each task that is not done carries
+its own `eta:` line (see Arrival estimates). `paused:` and `stopped:` are
+user holds set by the `PAUSE` and `STOP` wakes (`none` otherwise): facts
+for the parent and a closed gate for you, never resting states — `state:`
+still comes from the settle rule.
 
 Keep one entry per task, ids and statuses stable across runs (`status` is
 `planned | in-progress | done | blocked`), with dependencies, dispatch
@@ -91,10 +93,11 @@ target, file paths, and the workload class (parallel | exclusive):
 ```
 ## T3 — ringbuf regression
 status: in-progress | step: verify | dispatch: in-flight ses_abc from 2026-12-10T19:18:40Z until 2026-12-10T19:58:40Z
-class: exclusive (regress) | touches: tools/bpf/**, tests/bpf/**
+class: exclusive (regress) | after: none | touches: tools/bpf/**, tests/bpf/**
 accept: <criteria> | gate: <command that proves them>
 expected: 20m (long-blocking)
 attempts: 0/3 | extended: no | reopen: 0
+eta: 2026-12-10T19:44:40Z
 result: <one paragraph, written when the step leaves in-flight>
 ```
 
@@ -103,6 +106,11 @@ The `dispatch:` line is the step's sub-state (see Task-step sub-states);
 counts reviewer reopens (not attempts). A task that needs a user decision
 is marked `blocked` individually with the reason — it does not stop the
 others.
+
+`after:` lists the task ids it waits for (`none` when it waits for none).
+`eta:` is its arrival, rewritten at every REPORT (see Arrival estimates).
+Every task that is not done names its current `step:`, planned tasks
+included.
 
 ## The machine
 
@@ -124,7 +132,8 @@ procedure, and a turn never ends before REPORT.
 5. DISPATCH Start exactly what GATE allowed: new steps, recovery
             re-dispatches, the one guarded probe. Nothing else.
 6. SETTLE   Apply the settle rule; in `WAIT` compute `wake-at`.
-7. REPORT   Flush the backlog — the header's `eta:` line copies the
+7. REPORT   Write every task's `eta:` line (see Arrival estimates) and
+            flush the backlog — the header's `eta:` line copies the
             report's eta — then emit the report of the resting state.
 ```
 
@@ -218,7 +227,8 @@ Recorded on the task's `dispatch:` line; the backlog is their only store.
 | `recover` | `dispatch: recover <rung> <n>/3` | a ladder rung fired | re-dispatch with a changed prompt; at `3/3` the task is `blocked` |
 
 `until: pending` is `in-flight` with no deadline yet — dispatched on a
-stale clock (see Clocks and the wake contract). A step counts as in
+stale clock (see Clocks and the wake contract), so with no trusted start
+either: its task reads `eta: pending`. A step counts as in
 flight while its sub-state is `in-flight`, `check`, or `extended` — an
 unresolved worker or probe; the settle rule and the report's `in-flight:`
 line count exactly these, never `ready` or `recover`.
@@ -382,11 +392,12 @@ context, boundary counts, message counts, and file names are not clocks
 (file timestamps, where visible at all, are local wall time, not UTC).
 Never compute a deadline from a stale anchor: when a wake carries no time
 fact, `until: pending` stays pending until the next time-bearing wake
-re-bases it to that fact plus the envelope.
+re-bases it to that fact plus the envelope and records that fact as the
+step's `from`.
 
 Deadlines: a step in flight gets `until` = dispatch-time fact + 2 × the
 class's rolling mean — an in-flight run beyond the class's measured
-envelope (2x its rolling mean; see the eta line) is the ladder's gross
+envelope (2x its rolling mean; see Arrival estimates) is the ladder's gross
 overrun; a long-blocking step gets 2 × its own expected duration, never a
 class mean; a class's first run (no samples) gets twice the recorded
 expected duration where one exists (required for long-blocking runs), else
@@ -457,7 +468,7 @@ done: N | blocked: N | in-progress: N | planned: N
 in-flight: <in-flight task ids and steps, or none>
 wake-at: <ISO-8601 UTC>
 ask: parent-utc | parent-confirm <one line> | user <one line>
-eta: <estimate, see below>
+eta: <arrival of the last task, see below>
 since last report: <one line per notable event, or nothing>
 next: <the next task or action>
 ```
@@ -484,18 +495,71 @@ next: <the next task or action>
   `parent-utc` (one timestamp), `parent-confirm <one line>` (an
   overrun-confirmation request), or `user <one line>`.
 
-The eta line is an estimate, never a reason to wait: remaining work times
-the rolling mean duration — the mean of the last 5 timestamped
-completions in the class, falling back to the overall mean for a class
-without samples, recomputed at every timestamped completion — giving
-`~<H>h<M>m to batch completion (current task ~<X>m)`, with remaining
-`parallel`-class work divided by min(MAX_INFLIGHT, remaining
-parallel-class tasks). It reads `eta: pending (no completed tasks yet)`
-only while zero timestamped completions exist. A completed actual beyond
-the class's measured envelope (2x its rolling mean; see the eta line)
-triggers a re-plan of the remaining work rather than a re-affirmed ETA.
-Budget exhaustion still ends the engagement regardless of the ETA. Copy
-the eta line into the header's `eta:` when you flush.
+### Arrival estimates
+
+An `eta:` value is an arrival: the UTC moment the work is expected to be
+done. It is never a duration, and never a reason to wait. At every REPORT
+write one `eta:` line on each task that is not done and one in the
+header, all as of the clock-anchor, from the header and the task lines
+alone.
+
+- Step duration, always 1x: the step's own `expected:` when it is
+  long-blocking; else the rolling mean — the mean of the last 5
+  timestamped completions — of its `means:` entry, falling back to the
+  overall mean (the average of the entries) for an entry without samples.
+  An entry is named after its step (`design`, `build`, `verify`,
+  `finalize`), except that a name in parentheses on the task's `class:`
+  line (`regress` in `class: exclusive (regress)`) is the entry for that
+  task's `verify` step. An `until` is twice the duration: the envelope,
+  never the estimate.
+- Remaining steps: the task's current `step:` and every later step of
+  `design`, `build`, `verify`, `finalize`, in that order (a task line
+  without `step:` is at `build`). Their durations add up to its `left`.
+- Arithmetic: the clock-anchor is "now". Work in whole minutes past it
+  and convert to UTC once. No arrival is earlier than the clock-anchor.
+- In flight (`in-flight`, `check`, `extended`): the current step lands at
+  its `from` plus its duration, or at the clock-anchor when that moment
+  has passed — a `check` or `extended` step records no `from`, so it
+  lands at the clock-anchor. The later steps follow back-to-back:
+  arrival = landing + the later steps. The task holds one slot until
+  then.
+- Queued (`ready`, `recover`, or never dispatched), in backlog order (the
+  order of the task blocks, which is plan order): the task starts at the
+  first moment a slot is free, every task in its `after:` list has
+  arrived, and the clock-anchor has passed; it then holds that slot for
+  its `left`. MAX_INFLIGHT is the number of slots. An `exclusive` task
+  takes every slot and holds all of them until it arrives, in flight or
+  queued. Take in-flight tasks as recorded even when they exceed the
+  slot count.
+- One word instead of a time. `eta: blocked`: the task has
+  `status: blocked`. `eta: held`: a hold is set, or the engagement has
+  ended with the task not done — unless it is in flight at its last step,
+  which keeps its arrival. `eta: pending`: its duration or start is
+  unknown — no `means:` entry yet, `until: pending`, or an unknown
+  arrival in its `after:` list, whose word it takes.
+
+The batch line, first match wins:
+
+```
+1. No task is left not done -> `eta: done`
+2. A hold is set, or the engagement has ended with a task not done
+   -> `eta: held`
+3. Any task is blocked -> `eta: blocked`
+4. Zero timestamped completions -> `eta: pending (no completed tasks yet)`
+5. Any arrival is unknown -> `eta: pending`
+6. Otherwise -> `eta: <ISO-8601 UTC> (~<H>h<M>m from the clock-anchor)`:
+   the latest task arrival, the time left only as a parenthetical
+```
+
+It is a queue model, not a promise: it predicts no recovery, reopen,
+re-plan, fallback twin, or path collision, and a task's later steps never
+wait for a slot.
+
+A completed actual beyond the class's measured envelope (2x its rolling
+mean; see Arrival estimates) triggers a re-plan of the remaining work
+rather than a re-affirmed ETA. Budget exhaustion still ends the engagement
+regardless of the ETA. Copy the eta line into the header's `eta:` when
+you flush.
 
 ## Context management
 
@@ -539,6 +603,12 @@ in-flight steps with `until` = clock-anchor + `DEFAULT_ENVELOPE_MINUTES`;
 in-progress tasks without one become `ready` at the step their result note
 implies; counts, means, and budget carry over when present. Nothing is
 restarted.
+
+A `protocol: 2` header stays valid. An `eta:` that opens neither with a
+UTC timestamp nor with one of the words `pending`, `held`, `blocked`,
+`done` — a duration with a `~` — and task blocks without an `eta:` line
+predate arrival estimates: compute every arrival afresh at your first
+REPORT.
 
 If a launch fails with `Agent not found` — the runtime's agent catalog
 lost the custom agents, which happens after agent files change on a
@@ -593,5 +663,8 @@ since the last report and the next task you would start.
   4. While `paused:` or `stopped:` is set: did this turn dispatch
      anything? If so, say so in the report. Hold lines in a report carry
      a timestamp, never `none`.
+  5. Does every task that is not done carry an `eta:` line — an arrival
+      no earlier than the clock-anchor, or one word — and is the header's
+      `eta:` the batch line for them?
 
   If any answer is no, fix the header before reporting.

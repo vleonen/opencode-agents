@@ -72,6 +72,17 @@ check_files() { # check_files <service>
   else
     bad "$svc planner hold contract"
   fi
+  # The ETA is an arrival time: the report grammar in the agent, the matrix in the command.
+  if $COMPOSE exec -T "$svc" grep -q 'eta: <arrival of the last task, see below>' /root/.config/opencode/agent/planner.md 2>/dev/null; then
+    ok "$svc planner arrival grammar"
+  else
+    bad "$svc planner arrival grammar"
+  fi
+  if $COMPOSE exec -T "$svc" grep -q 'Never report a remaining duration as the ETA' /root/.config/opencode/commands/pstatus.md 2>/dev/null; then
+    ok "$svc pstatus arrival matrix"
+  else
+    bad "$svc pstatus arrival matrix"
+  fi
   # Shortcut commands (second artifact class) on both runtimes.
   clist=$($COMPOSE exec -T "$svc" sh -c 'ls /root/.config/opencode/commands 2>/dev/null' || true)
   for c in oa.md pask.md ppause.md presume.md pstatus.md psteer.md pstop.md; do

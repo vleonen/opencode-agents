@@ -101,6 +101,43 @@ describe("commands", () => {
     expect(byName("oa")).not.toContain("wake that session")
   })
 
+  it("pstatus reports arrivals, never durations", () => {
+    const flat = byName("pstatus").replace(/\s+/g, " ")
+    for (const phrase of [
+      "An ETA is an arrival",
+      "Never report a remaining duration as the ETA",
+      "recomputed now",
+      "PAST",
+      "OVERDUE",
+      "legacy (remaining duration",
+      "eta: pending (no completed tasks yet)",
+    ]) {
+      expect(flat).toContain(phrase)
+    }
+    expect(flat).not.toContain("to batch completion")
+    expect(flat).not.toContain("<estimate")
+  })
+
+  it("mirrors the arrival recipe between the planner and /pstatus", () => {
+    const rendered = renderTemplates(defaultConfig("global"))
+    const sources = ["planner.md", "planner-fallback.md"].map(
+      (file) => rendered.find((r) => r.fileName === file)?.content ?? "",
+    )
+    sources.push(byName("pstatus"))
+    for (const content of sources) {
+      const flat = content.replace(/\s+/g, " ")
+      for (const phrase of [
+        "MAX_INFLIGHT = min(4, max(1, floor(cores / 2)))",
+        "falling back to the overall mean",
+        "`design`, `build`, `verify`, `finalize`",
+        "in backlog order",
+        "takes every slot",
+      ]) {
+        expect(flat).toContain(phrase)
+      }
+    }
+  })
+
   it("mirrors every wake keyword into the planner templates", () => {
     const rendered = renderTemplates(defaultConfig("global"))
     for (const file of ["planner.md", "planner-fallback.md"]) {

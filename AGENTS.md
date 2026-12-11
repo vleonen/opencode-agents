@@ -160,3 +160,9 @@ bash docker/check-visibility.sh  # twin mode/hidden behavior on v2
   resolved.
 - The fallback is orchestrator guidance written into `AGENTS.md`, not runtime-enforced;
   it applies only *between* subagent launches and is one hop.
+- The planner's `eta:` is an **arrival time** everywhere (report, backlog
+  header, task lines, `/pstatus`): an ISO-8601 UTC timestamp or one word —
+  `pending`, `held`, `blocked`, `done` — never a remaining duration.
+  `agents/planner.md` and `commands/pstatus.md` each carry the same one-pass
+  arrival recipe: `tests/commands.test.ts` pins the shared phrases, and
+  `tests/templates.test.ts` bans the retired `to batch completion` grammar.

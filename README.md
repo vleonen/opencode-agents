@@ -383,8 +383,9 @@ goes.
   timestamps, watchdog deadlines, and worker `finished:` lines — the
   hand-off and every re-invocation should carry a UTC timestamp, and the
   hand-off timestamp is the budget anchor (file timestamps are local, not
-  UTC). ETAs are recomputed at every timestamped completion and re-planned
-  on a 2× overrun; follow-ups to a still-running worker are dead letters
+  UTC). ETAs are arrival times (see "Arrival estimates" below), rewritten
+  at every report and re-planned on a 2× overrun; follow-ups to a
+  still-running worker are dead letters
   (probe → extend → restart fresh); and dispatch prompts never push to any
   remote but the project-designated one. The planner verifies with
   read/grep/glob — shell is denied — so live-state evidence comes from
@@ -412,13 +413,33 @@ goes.
   timestamp has been recorded it reports after every task transition
   instead. A watchdog never produces a user-facing message; on-demand
   status is `/pstatus` or a read of `.opencode/plans/backlog.md` (the
-  header carries `state:`, `wake-at:`, the holds, the eta, and the
-  in-flight set). The ETA starts count-based
-  (`eta: pending` before the first timestamped completion) and gains
-  wall-clock precision from rolling per-class duration means; shell-less
-  workers (designer, reviewer) report without timestamps. For questions
-  mid-run, read the backlog — the planner keeps the header current after
-  every dispatch.
+  header carries `state:`, `wake-at:`, the holds, the batch arrival, and
+  the in-flight set). An ETA is an arrival time — the UTC moment a task,
+  or the whole batch, is expected to finish — never a time remaining: it
+  reads `eta: pending` until the first timestamped completion, then comes
+  from rolling per-class duration means (1× for the estimate, 2× for the
+  deadline); shell-less workers (designer, reviewer) report without
+  timestamps. For questions mid-run, read the backlog — the planner keeps
+  the header current after every dispatch.
+- **Arrival estimates.** Every task block that is not done carries an
+  `eta:` line and the header's `eta:` is the latest of them — the batch
+  arrival. The planner recomputes all of them at every report with a
+  one-pass queue model over the backlog alone: a step's expected duration
+  is its own recorded `expected:` when it is long-blocking, else its
+  rolling per-class mean (the overall mean for a class without samples);
+  a task in flight lands its current step at its dispatch time plus that
+  duration — never earlier than the planner's clock anchor — and then
+  runs its remaining steps (`design`, `build`, `verify`, `finalize`)
+  back-to-back; a queued task starts when a slot frees (at most
+  `MAX_INFLIGHT`), every task in its `after:` list has arrived, and the
+  anchor has passed, taking slots in backlog order; an `exclusive` task
+  takes every slot until it arrives. The model is deliberately coarse: it
+  predicts no recovery, reopen, re-plan, fallback twin, or file-path
+  collision, and it treats every exclusive run as fully serializing. An
+  unknown arrival is a word, not a guess: `pending` (no duration basis, a
+  step dispatched on a stale clock, an unknown arrival upstream), `held`
+  (a pause or stop, or an ended engagement), `blocked` (waiting on a
+  decision); `done` means nothing is left to arrive.
 - **Context management.** The template defines `COMPACT_THRESHOLD = 50%` and
   `HARD_LIMIT = 70%`: at phase boundaries it flushes all resume state to the
   backlog file and compacts only above the threshold; mid-phase it finishes the
@@ -443,7 +464,7 @@ own session.
 
 | Command | What it does |
 |---|---|
-| `/pstatus` | Batch status, read-only: state, holds, in-flight workers (with OVERDUE marks), `wake-at`, watchdog due, budget left, ETA (the planner's last eta plus a recomputation from header facts), pending ask, lost-wake detection. Never wakes the planner. |
+| `/pstatus` | Batch status, read-only: state, holds, a per-task arrival matrix (one line per unfinished task — status, step, ETA as a clock time with `PAST`/`OVERDUE` marks — plus the batch arrival and its freshness), in-flight workers, `wake-at`, watchdog due, budget left, pending ask, lost-wake detection. Recomputes arrivals from header facts against the current UTC and flags `recomputed now` where they moved. Never wakes the planner. |
 | `/ppause` | Hold the batch: a `PAUSE` wake records `paused:` in the backlog header and the gate closes — nothing more is dispatched (workers in flight keep running, landings are still collected); watchdog automations are deleted. A pause does not spend budget. |
 | `/presume` | Continue after `/ppause`, recover a lost wake, or re-arm the watchdog — one `RESUME`/`WATCHDOG`/`ADOPT` wake with fresh UTC by branch; the budget end moves later by the pause length and in-flight deadlines are re-based. |
 | `/pstop` | Stop for good: a `STOP` wake records `stopped:` (terminal); the watchdog is deleted; in-flight workers finish on their own and are collected. |
@@ -579,6 +600,9 @@ block, and `opencode-agents.json`. Files you edited after install are kept. Use
   mid-campaign. Background workers of a failed planner keep running — collect
   them via a takeover dispatch (the planner dedupes re-delivered failure
   notifications by session-id, so the repeated errors are safe to ignore).
+  Until then its backlog header may still carry a pre-arrival `eta:` (a
+  remaining duration); `/pstatus` labels it `legacy` and recomputes the
+  matrix from the header facts.
 - Each twin duplicates its primary's system prompt; edit both when prompts change
   (the manifest detects drift but does not sync it).
 - A planner batch mostly lives as long as the session that invoked it: a
