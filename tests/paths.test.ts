@@ -28,6 +28,7 @@ describe("resolveTargets", () => {
   it("resolves global targets under the config dir", () => {
     const t = resolveTargets({ scope: "global", env: { OPENCODE_CONFIG_DIR: "/cfg" } })
     expect(t.agentDir).toBe(path.join("/cfg", "agent"))
+    expect(t.commandDir).toBe(path.join("/cfg", "commands"))
     expect(t.agentsMdPath).toBe(path.join("/cfg", "AGENTS.md"))
     expect(t.configPath).toBe(path.join("/cfg", "opencode-agents.json"))
   })
@@ -35,6 +36,7 @@ describe("resolveTargets", () => {
   it("resolves project targets", () => {
     const t = resolveTargets({ scope: "project", projectDir: "/proj" })
     expect(t.agentDir).toBe(path.join("/proj", ".opencode", "agents"))
+    expect(t.commandDir).toBe(path.join("/proj", ".opencode", "commands"))
     expect(t.agentsMdPath).toBe(path.join("/proj", "AGENTS.md"))
     expect(t.configPath).toBe(path.join("/proj", ".opencode", "opencode-agents.json"))
   })

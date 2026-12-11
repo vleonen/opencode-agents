@@ -8,6 +8,8 @@ export interface Manifest {
   version: number
   /** fileName -> sha256 of the content we wrote. */
   files: Record<string, string>
+  /** commands-dir-relative path -> sha256, for installed shortcut commands. */
+  commands?: Record<string, string>
 }
 
 export function sha256(text: string): string {
@@ -23,18 +25,40 @@ function isSafeFileName(name: string): boolean {
   return name !== "" && !name.includes("/") && !name.includes("\\") && !name.includes("..")
 }
 
+/**
+ * A commands-manifest key is a commands-dir-relative path ending in `.md`
+ * (flat names like `pstatus.md`; nesting is allowed, traversal is not).
+ */
+export function isSafeCommandName(name: string): boolean {
+  if (name === "" || !name.endsWith(".md")) return false
+  if (name.includes("\\") || name.startsWith("/") || name.includes(":")) return false
+  return name.split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..")
+}
+
+function readCommands(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && isSafeCommandName(k)) out[k] = v
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 export function readManifest(agentDir: string): Manifest {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(agentDir, MANIFEST_NAME), "utf8")) as unknown
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const rec = parsed as { version?: unknown; files?: unknown }
+      const rec = parsed as { version?: unknown; files?: unknown; commands?: unknown }
       const files: Record<string, string> = {}
       if (rec.files && typeof rec.files === "object" && !Array.isArray(rec.files)) {
         for (const [k, v] of Object.entries(rec.files as Record<string, unknown>)) {
           if (typeof v === "string" && isSafeFileName(k)) files[k] = v
         }
       }
-      return { version: typeof rec.version === "number" ? rec.version : 1, files }
+      const commands = readCommands(rec.commands)
+      const manifest: Manifest = { version: typeof rec.version === "number" ? rec.version : 1, files }
+      if (commands) manifest.commands = commands
+      return manifest
     }
   } catch {
     /* missing or malformed -> treat as empty */

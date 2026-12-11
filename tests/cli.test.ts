@@ -64,7 +64,41 @@ describe("CLI", () => {
     const r = run(["uninstall", "--dir", project], { OPENCODE_CONFIG_DIR: globalDir })
     expect(r.status).toBe(0)
     expect(fs.existsSync(path.join(project, ".opencode", "agents", "qa.md"))).toBe(false)
+    expect(fs.existsSync(path.join(project, ".opencode", "commands", "pstatus.md"))).toBe(false)
     expect(fs.existsSync(path.join(project, ".opencode", "opencode-agents.json"))).toBe(false)
+  })
+
+  it("installs commands by default, prints slash names, and honours --no-commands", () => {
+    const project = tmp("opencode-agents-proj-")
+    const globalDir = tmp("opencode-agents-global-")
+
+    const r = run(["init", "--non-interactive", "--scope", "project", "--dir", project], {
+      OPENCODE_CONFIG_DIR: globalDir,
+    })
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain("/pstatus")
+    expect(fs.existsSync(path.join(project, ".opencode", "commands", "pstatus.md"))).toBe(true)
+
+    // A fresh install with --no-commands writes no commands dir and persists
+    // the choice, so a later plugin heal does not reinstall them either.
+    const fresh = tmp("opencode-agents-proj2-")
+    const noCommands = run(
+      ["init", "--non-interactive", "--scope", "project", "--dir", fresh, "--no-commands"],
+      { OPENCODE_CONFIG_DIR: globalDir },
+    )
+    expect(noCommands.status).toBe(0)
+    expect(noCommands.stdout).not.toContain("/pstatus")
+    expect(fs.existsSync(path.join(fresh, ".opencode", "commands"))).toBe(false)
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(fresh, ".opencode", "opencode-agents.json"), "utf8"),
+    ) as { commands?: boolean }
+    expect(persisted.commands).toBe(false)
+
+    const inspected = run(["inspect", "--scope", "project", "--dir", project], {
+      OPENCODE_CONFIG_DIR: globalDir,
+    })
+    expect(inspected.status).toBe(0)
+    expect(inspected.stdout).toContain("commands dir:")
   })
 
   it("rejects a --set key with too many segments", () => {

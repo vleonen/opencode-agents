@@ -35,6 +35,7 @@ describe("plugin shell", () => {
       })
       expect(typeof cleanup).toBe("function")
       expect(fs.existsSync(path.join(projectDir, ".opencode", "agents", "reviewer.md"))).toBe(true)
+      expect(fs.existsSync(path.join(projectDir, ".opencode", "commands", "pstatus.md"))).toBe(true)
       expect(fs.readFileSync(path.join(projectDir, "AGENTS.md"), "utf8")).toContain("opencode-agents")
     })
   })

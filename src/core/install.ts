@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { COMMAND_TEMPLATES } from "../generated/commands"
 import { ROLES, type AgentsConfig } from "./config"
 import { mergePolicyFile, POLICY_BEGIN, stripPolicyFile } from "./docs"
 import { MANIFEST_NAME, readManifest, removeManifest, sha256, writeManifest } from "./manifest"
@@ -29,11 +30,16 @@ export interface InstallOptions {
   writePolicy?: boolean
   /** Override the policy text (defaults to the bundled AGENTS.agents.md). */
   policyText?: string
+  /** Install the shortcut commands (default true). */
+  writeCommands?: boolean
 }
 
 export interface InstallReport {
   targets: Targets
   files: FileAction[]
+  commands: FileAction[]
+  /** Manifest command keys whose template is no longer shipped (left in place). */
+  staleCommands: string[]
   policy: "created" | "updated" | "unchanged" | "removed" | "noop"
   /** Owned `-fallback.md` twins whose role no longer has a fallback (left in place). */
   orphaned: string[]
@@ -43,6 +49,50 @@ function orphanedTwins(config: AgentsConfig, agentDir: string): string[] {
   return ROLES.filter((role) => config.agents[role].fallback === undefined)
     .map((role) => `${role}-fallback.md`)
     .filter((file) => fs.existsSync(path.join(agentDir, file)))
+}
+
+interface FileDecision {
+  action: FileActionKind
+  reason?: string
+  /** The content to write when the decision writes (created/updated/force). */
+  write?: string
+  /** The hash to record in the manifest (write decisions and adoption). */
+  recordHash?: string
+}
+
+/**
+ * The one install decision, shared by agent files and command files:
+ * create when absent; update when owned; adopt an identical unowned file
+ * (record ownership without rewriting); overwrite an unowned file only
+ * under --force; otherwise skip.
+ */
+function decideFile(opts: {
+  target: string
+  content: string
+  recordedHash: string | undefined
+  force?: boolean
+  adopt?: boolean
+  ensureDir: () => void
+  skipReason: string
+}): FileDecision {
+  const hash = sha256(opts.content)
+  const exists = fs.existsSync(opts.target)
+  if (!exists) {
+    opts.ensureDir()
+    return { action: "created", write: opts.content, recordHash: hash }
+  }
+  const same = sha256(fs.readFileSync(opts.target, "utf8")) === hash
+  if (opts.recordedHash !== undefined) {
+    if (same) return { action: "unchanged", recordHash: hash }
+    opts.ensureDir()
+    return { action: "updated", write: opts.content, recordHash: hash }
+  }
+  if (same && opts.adopt) return { action: "unchanged", reason: "adopted existing identical file", recordHash: hash }
+  if (opts.force) {
+    opts.ensureDir()
+    return { action: "updated", reason: "overwrote unowned file (--force)", write: opts.content, recordHash: hash }
+  }
+  return { action: "skipped", reason: opts.skipReason }
 }
 
 function resolve(opts: { config: AgentsConfig; projectDir?: string; env?: Env; homedir?: string }): Targets {
@@ -59,64 +109,71 @@ export function install(opts: InstallOptions): InstallReport {
   const manifest = readManifest(targets.agentDir)
   const rendered = renderTemplates(opts.config)
   const files: FileAction[] = []
-  // Create the agent dir lazily, so an all-skipped run leaves no stray directory.
+  const commands: FileAction[] = []
+  const skipReason =
+    "existing file is not owned by opencode-agents; use --force to overwrite or --adopt to take over an identical file"
+  // Create directories lazily, so an all-skipped run leaves no stray directory.
   let dirReady = false
+  let commandDirReady = false
   const ensureDir = (): void => {
     if (!dirReady) {
       fs.mkdirSync(targets.agentDir, { recursive: true })
       dirReady = true
     }
   }
+  const ensureCommandDir = (): void => {
+    if (!commandDirReady) {
+      fs.mkdirSync(targets.commandDir, { recursive: true })
+      commandDirReady = true
+    }
+  }
 
   for (const r of rendered) {
-    const target = path.join(targets.agentDir, r.fileName)
-    const newHash = sha256(r.content)
-    const exists = fs.existsSync(target)
-    const owned = manifest.files[r.fileName] !== undefined
-
-    if (!exists) {
-      ensureDir()
-      fs.writeFileSync(target, r.content)
-      manifest.files[r.fileName] = newHash
-      files.push({ fileName: r.fileName, action: "created" })
-      continue
-    }
-
-    const existing = fs.readFileSync(target, "utf8")
-    const same = sha256(existing) === newHash
-
-    if (owned) {
-      if (same) {
-        files.push({ fileName: r.fileName, action: "unchanged" })
-      } else {
-        ensureDir()
-        fs.writeFileSync(target, r.content)
-        files.push({ fileName: r.fileName, action: "updated" })
-      }
-      manifest.files[r.fileName] = newHash
-      continue
-    }
-
-    if (same && opts.adopt) {
-      manifest.files[r.fileName] = newHash
-      files.push({ fileName: r.fileName, action: "unchanged", reason: "adopted existing identical file" })
-      continue
-    }
-
-    if (opts.force) {
-      ensureDir()
-      fs.writeFileSync(target, r.content)
-      manifest.files[r.fileName] = newHash
-      files.push({ fileName: r.fileName, action: "updated", reason: "overwrote unowned file (--force)" })
-      continue
-    }
-
-    files.push({
-      fileName: r.fileName,
-      action: "skipped",
-      reason: "existing file is not owned by opencode-agents; use --force to overwrite or --adopt to take over an identical file",
+    const decision = decideFile({
+      target: path.join(targets.agentDir, r.fileName),
+      content: r.content,
+      recordedHash: manifest.files[r.fileName],
+      force: opts.force,
+      adopt: opts.adopt,
+      ensureDir,
+      skipReason,
     })
+    if (decision.write !== undefined) {
+      fs.writeFileSync(path.join(targets.agentDir, r.fileName), decision.write)
+    }
+    if (decision.recordHash !== undefined) {
+      manifest.files[r.fileName] = decision.recordHash
+    }
+    files.push({ fileName: r.fileName, action: decision.action, ...(decision.reason ? { reason: decision.reason } : {}) })
   }
+
+  if (opts.writeCommands !== false) {
+    const commandHashes = manifest.commands ?? {}
+    for (const c of COMMAND_TEMPLATES) {
+      const decision = decideFile({
+        target: path.join(targets.commandDir, c.fileName),
+        content: c.content,
+        recordedHash: commandHashes[c.fileName],
+        force: opts.force,
+        adopt: opts.adopt,
+        ensureDir: ensureCommandDir,
+        skipReason,
+      })
+      if (decision.write !== undefined) {
+        fs.writeFileSync(path.join(targets.commandDir, c.fileName), decision.write)
+      }
+      if (decision.recordHash !== undefined) {
+        commandHashes[c.fileName] = decision.recordHash
+      }
+      commands.push({ fileName: c.fileName, action: decision.action, ...(decision.reason ? { reason: decision.reason } : {}) })
+    }
+    if (Object.keys(commandHashes).length > 0) manifest.commands = commandHashes
+    else delete manifest.commands
+  }
+
+  const staleCommands = Object.keys(manifest.commands ?? {}).filter(
+    (name) => !COMMAND_TEMPLATES.some((c) => c.fileName === name),
+  )
 
   writeManifest(targets.agentDir, manifest)
 
@@ -131,7 +188,14 @@ export function install(opts: InstallOptions): InstallReport {
     }
   }
 
-  return { targets, files, policy, orphaned: orphanedTwins(opts.config, targets.agentDir) }
+  return {
+    targets,
+    files,
+    commands,
+    staleCommands,
+    policy,
+    orphaned: orphanedTwins(opts.config, targets.agentDir),
+  }
 }
 
 export interface UninstallOptions {
@@ -143,19 +207,37 @@ export interface UninstallOptions {
   removePolicy?: boolean
   /** Remove the opencode-agents.json config (default true). */
   removeConfig?: boolean
+  /** Remove the installed shortcut commands (default true). */
+  removeCommands?: boolean
 }
 
 export interface UninstallReport {
   targets: Targets
   files: FileAction[]
+  commands: FileAction[]
   policy: "removed" | "noop"
   config: "removed" | "kept" | "absent"
+}
+
+/** Remove a directory and its now-empty parents, stopping at commandsDir (inclusive). */
+function pruneEmptyDirs(dir: string, stopAt: string): void {
+  let current = dir
+  while (current === stopAt || current.startsWith(stopAt + path.sep)) {
+    try {
+      fs.rmdirSync(current)
+    } catch {
+      return // not empty (or already gone) — stop here
+    }
+    if (current === stopAt) return
+    current = path.dirname(current)
+  }
 }
 
 export function uninstall(opts: UninstallOptions): UninstallReport {
   const targets = resolve(opts)
   const manifest = readManifest(targets.agentDir)
   const files: FileAction[] = []
+  const commands: FileAction[] = []
 
   for (const [fileName, recordedHash] of Object.entries(manifest.files)) {
     const target = path.join(targets.agentDir, fileName)
@@ -168,6 +250,27 @@ export function uninstall(opts: UninstallOptions): UninstallReport {
       files.push({ fileName, action: "removed" })
     } else {
       files.push({ fileName, action: "kept", reason: "modified since install" })
+    }
+  }
+  if (opts.removeCommands !== false) {
+    for (const [name, recordedHash] of Object.entries(manifest.commands ?? {})) {
+      const target = path.join(targets.commandDir, name)
+      if (!fs.existsSync(target)) {
+        commands.push({ fileName: name, action: "kept", reason: "already absent" })
+        continue
+      }
+      if (sha256(fs.readFileSync(target, "utf8")) === recordedHash) {
+        fs.rmSync(target)
+        commands.push({ fileName: name, action: "removed" })
+      } else {
+        commands.push({ fileName: name, action: "kept", reason: "modified since install" })
+      }
+      pruneEmptyDirs(path.dirname(target), targets.commandDir)
+    }
+    try {
+      fs.rmdirSync(targets.commandDir)
+    } catch {
+      /* still has (unowned) content — leave it */
     }
   }
   removeManifest(targets.agentDir)
@@ -184,7 +287,7 @@ export function uninstall(opts: UninstallOptions): UninstallReport {
     }
   }
 
-  return { targets, files, policy, config }
+  return { targets, files, commands, policy, config }
 }
 
 export interface InspectEntry {
@@ -198,6 +301,7 @@ export interface InspectEntry {
 export interface InspectReport {
   targets: Targets
   entries: InspectEntry[]
+  commandEntries: InspectEntry[]
   manifestPresent: boolean
   policyPresent: boolean
   /** Owned `-fallback.md` twins whose role no longer has a fallback (left in place). */
@@ -210,19 +314,41 @@ export function inspect(opts: InstallOptions): InspectReport {
   const manifest = readManifest(targets.agentDir)
   const rendered = renderTemplates(opts.config)
 
+  const decide = (target: string, content: string, recordedHash: string | undefined): FileActionKind => {
+    const exists = fs.existsSync(target)
+    const owned = recordedHash !== undefined
+    const same = exists && sha256(fs.readFileSync(target, "utf8")) === sha256(content)
+    if (!exists) return "created"
+    if (owned) return same ? "unchanged" : "updated"
+    if (same && opts.adopt) return "unchanged"
+    if (opts.force) return "updated"
+    return "skipped"
+  }
+
   const entries: InspectEntry[] = rendered.map((r) => {
     const target = path.join(targets.agentDir, r.fileName)
-    const exists = fs.existsSync(target)
-    const owned = manifest.files[r.fileName] !== undefined
-    const same = exists && sha256(fs.readFileSync(target, "utf8")) === sha256(r.content)
-    let action: FileActionKind
-    if (!exists) action = "created"
-    else if (owned) action = same ? "unchanged" : "updated"
-    else if (same && opts.adopt) action = "unchanged"
-    else if (opts.force) action = "updated"
-    else action = "skipped"
-    return { fileName: r.fileName, target, exists, owned, action }
+    return {
+      fileName: r.fileName,
+      target,
+      exists: fs.existsSync(target),
+      owned: manifest.files[r.fileName] !== undefined,
+      action: decide(target, r.content, manifest.files[r.fileName]),
+    }
   })
+
+  const commandEntries: InspectEntry[] =
+    opts.writeCommands === false
+      ? []
+      : COMMAND_TEMPLATES.map((c) => {
+          const target = path.join(targets.commandDir, c.fileName)
+          return {
+            fileName: c.fileName,
+            target,
+            exists: fs.existsSync(target),
+            owned: (manifest.commands ?? {})[c.fileName] !== undefined,
+            action: decide(target, c.content, (manifest.commands ?? {})[c.fileName]),
+          }
+        })
 
   const policyPresent =
     fs.existsSync(targets.agentsMdPath) && fs.readFileSync(targets.agentsMdPath, "utf8").includes(POLICY_BEGIN)
@@ -230,6 +356,7 @@ export function inspect(opts: InstallOptions): InspectReport {
   return {
     targets,
     entries,
+    commandEntries,
     manifestPresent: fs.existsSync(path.join(targets.agentDir, MANIFEST_NAME)),
     policyPresent,
     orphaned: orphanedTwins(opts.config, targets.agentDir),

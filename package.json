@@ -15,6 +15,7 @@
     "dist",
     "src",
     "agents",
+    "commands",
     "AGENTS.agents.md",
     "README.md",
     "LICENSE"

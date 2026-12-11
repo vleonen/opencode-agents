@@ -5,7 +5,7 @@
  * Usage:
  *   opencode-agents init [options]        install (default command)
  *   opencode-agents inspect [options]     dry-run: show what init would do
- *   opencode-agents uninstall [options]   remove owned files + policy block
+ *   opencode-agents uninstall [options]   remove owned files, commands + policy block
  *
  * Options:
  *   --scope global|project    install target (default: global)
@@ -70,6 +70,7 @@ interface Args {
   force: boolean
   adopt: boolean
   writePolicy: boolean
+  writeCommands: boolean
   keepConfig: boolean
 }
 
@@ -98,6 +99,7 @@ function usage(): string {
     "  --force                   overwrite files not owned by opencode-agents",
     "  --adopt                   take ownership of identical existing files",
     "  --no-policy               skip the AGENTS.md policy block",
+    "  --no-commands             do not install the shortcut commands",
     "  --keep-config             on uninstall, keep opencode-agents.json",
     "  --help, -h                show this help",
     "",
@@ -120,6 +122,7 @@ function parseArgs(argv: string[]): Args {
     force: false,
     adopt: false,
     writePolicy: true,
+    writeCommands: true,
     keepConfig: false,
   }
   const rest = [...argv]
@@ -171,6 +174,9 @@ function parseArgs(argv: string[]): Args {
         break
       case "--no-policy":
         args.writePolicy = false
+        break
+      case "--no-commands":
+        args.writeCommands = false
         break
       case "--keep-config":
         args.keepConfig = true
@@ -386,9 +392,19 @@ function printReport(
   process.stdout.write(`  policy: ${policy}\n`)
 }
 
+function printCommandActions(commands: FileAction[], commandDir: string): void {
+  if (commands.length === 0) return
+  process.stdout.write(`  commands dir: ${commandDir}\n`)
+  for (const c of commands) {
+    const extra = c.reason ? `  (${c.reason})` : ""
+    process.stdout.write(`  ${c.action.padEnd(9)} /${c.fileName.replace(/\.md$/, "")}${extra}\n`)
+  }
+}
+
 function printInspectReport(report: ReturnType<typeof inspect>): void {
   process.stdout.write(`Inspect — scope ${report.targets.scope}\n`)
   process.stdout.write(`  agents dir : ${report.targets.agentDir}\n`)
+  process.stdout.write(`  commands dir: ${report.targets.commandDir}\n`)
   process.stdout.write(`  AGENTS.md  : ${report.targets.agentsMdPath}\n`)
   process.stdout.write(`  config     : ${report.targets.configPath}\n\n`)
   for (const e of report.entries) {
@@ -399,6 +415,7 @@ function printInspectReport(report: ReturnType<typeof inspect>): void {
   for (const file of report.orphaned) {
     process.stdout.write(`  ${"orphaned".padEnd(9)} ${file}  (kept; no fallback configured)\n`)
   }
+  printCommandActions(report.commandEntries.map((e) => ({ fileName: e.fileName, action: e.action })), report.targets.commandDir)
   process.stdout.write(`  policy block present: ${report.policyPresent}\n`)
 }
 
@@ -463,6 +480,8 @@ async function run(): Promise<number> {
     }
   }
   config.scope = scope
+  // Persist the shortcut-command choice so a plugin heal honours it later.
+  if (args.writeCommands === false) config.commands = false
   const projectDirOpt = scope === "project" ? { projectDir } : {}
   const targets = resolveTargets({ scope, ...projectDirOpt })
 
@@ -492,11 +511,13 @@ async function run(): Promise<number> {
     force: args.force,
     adopt: args.adopt,
     writePolicy: args.writePolicy,
+    writeCommands: args.writeCommands,
   }
 
   if (args.command === "uninstall") {
-    const report = uninstall({ ...installOpts, removeConfig: !args.keepConfig })
+    const report = uninstall({ ...installOpts, removeConfig: !args.keepConfig, removeCommands: args.writeCommands })
     printReport("Uninstall", report.targets, report.files, report.policy)
+    printCommandActions(report.commands, report.targets.commandDir)
     process.stdout.write(`  config: ${report.config}\n`)
     return 0
   }
@@ -517,6 +538,10 @@ async function run(): Promise<number> {
   // Persist the config only after the install succeeded.
   writeConfig(targets.configPath, config)
   printReport("Install", report.targets, report.files, report.policy, report.orphaned)
+  printCommandActions(report.commands, report.targets.commandDir)
+  for (const s of report.staleCommands) {
+    process.stdout.write(`  ${"orphaned".padEnd(9)} commands/${s}  (kept; no longer shipped)\n`)
+  }
   printFallbackPolicy(config)
   process.stdout.write(
     "\nVerify:  opencode-agents inspect   # lists the owned files and policy for this scope\n" +

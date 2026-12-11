@@ -98,9 +98,9 @@ function mergeOptions(...sources: Array<AgentsPluginOptions | undefined>): Agent
  * Heal: install/update from an existing config
  * ---------------------------------------------------------------------------------------------- */
 
-function summarizeReport(files: FileAction[], policy: string): string {
+function summarizeReport(files: FileAction[], commands: FileAction[], policy: string): string {
   const counts = new Map<string, number>()
-  for (const f of files) counts.set(f.action, (counts.get(f.action) ?? 0) + 1)
+  for (const f of [...files, ...commands]) counts.set(f.action, (counts.get(f.action) ?? 0) + 1)
   const parts = [...counts.entries()].map(([k, v]) => `${v} ${k}`)
   return `${parts.join(", ")}; policy ${policy}`
 }
@@ -141,10 +141,15 @@ async function heal(projectDir: string | undefined, ctx?: AgentsV2Context): Prom
     ...(projectDir !== undefined ? { projectDir } : {}),
     force: false,
     writePolicy: true,
+    // The persisted config choice (`commands: false`) survives heals.
+    writeCommands: found.config.commands !== false,
   })
-  const changed = report.files.some((f) => f.action !== "unchanged") || report.policy !== "unchanged"
+  const changed =
+    report.files.some((f) => f.action !== "unchanged") ||
+    report.commands.some((c) => c.action !== "unchanged") ||
+    report.policy !== "unchanged"
   if (changed) {
-    log("warn", `installed from ${found.path}: ${summarizeReport(report.files, report.policy)} — agent files changed; restart OpenCode so the catalog reloads (new launches can fail with "Agent not found" until then)`)
+    log("warn", `installed from ${found.path}: ${summarizeReport(report.files, report.commands, report.policy)} — agent or command files changed; restart OpenCode so the catalog reloads (new launches can fail with "Agent not found" until then)`)
   }
   if (ctx) await warnUnavailable(ctx, found.config)
 }

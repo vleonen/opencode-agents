@@ -17,6 +17,8 @@ export interface Targets {
   agentsMdPath: string
   /** opencode-agents.json written/read for this scope. */
   configPath: string
+  /** Directory the shortcut-command Markdown files are installed into. */
+  commandDir: string
 }
 
 function clean(v: string | undefined): string | undefined {
@@ -52,6 +54,7 @@ export function resolveTargets(opts: {
       agentDir: path.join(base, "agents"),
       agentsMdPath: path.join(opts.projectDir, "AGENTS.md"),
       configPath: path.join(base, "opencode-agents.json"),
+      commandDir: path.join(base, "commands"),
     }
   }
   const configDir = resolveGlobalConfigDir(opts.env ?? process.env, opts.homedir)
@@ -60,5 +63,6 @@ export function resolveTargets(opts: {
     agentDir: path.join(configDir, "agent"),
     agentsMdPath: path.join(configDir, "AGENTS.md"),
     configPath: path.join(configDir, "opencode-agents.json"),
+    commandDir: path.join(configDir, "commands"),
   }
 }

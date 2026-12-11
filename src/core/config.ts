@@ -53,6 +53,12 @@ export interface AgentsConfig {
   agents: Record<Role, AgentChoice>
   /** Retry guidance for the model fallback, rendered into the AGENTS.md policy block. */
   fallbackPolicy: FallbackPolicy
+  /**
+   * Whether the shortcut commands are installed (default true). Persisted so
+   * a plugin heal honours a CLI `--no-commands` install instead of
+   * reinstalling them on every server start.
+   */
+  commands?: boolean
 }
 
 /**
@@ -241,7 +247,9 @@ export function parseConfig(data: unknown): AgentsConfig | null {
     if (agents[role] === undefined) agents[role] = defaults[role]
   }
   const version = typeof data.version === "number" && Number.isFinite(data.version) ? data.version : CONFIG_VERSION
-  return { version, scope, agents, fallbackPolicy: parseFallbackPolicy(data.fallbackPolicy) }
+  const config: AgentsConfig = { version, scope, agents, fallbackPolicy: parseFallbackPolicy(data.fallbackPolicy) }
+  if (data.commands === false) config.commands = false
+  return config
 }
 
 export function readConfig(configPath: string): AgentsConfig | null {

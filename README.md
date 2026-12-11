@@ -53,7 +53,8 @@ The config key differs by runtime:
 ```
 
 On load, the plugin reads `opencode-agents.json` (project first, then global) and
-installs/heals the agents and the `AGENTS.md` policy block. It never prompts and
+installs/heals the agents, the shortcut commands (honouring a persisted
+`commands: false`), and the `AGENTS.md` policy block. It never prompts and
 never uninstalls. If no config exists it logs a hint to run the CLI.
 
 V1 only auto-discovers **single-file** plugins from
@@ -94,7 +95,8 @@ In a terminal it asks, in order:
    default — planner ships `.opencode/plans`).
 
 It then writes `<proj>/.opencode/opencode-agents.json`, installs the ten agent
-files into `<proj>/.opencode/agents/`, and merges the subagent policy (agent
+files into `<proj>/.opencode/agents/` plus the seven shortcut commands into
+`<proj>/.opencode/commands/`, and merges the subagent policy (agent
 roles + model fallback) into `<proj>/AGENTS.md`. OpenCode discovers
 `.opencode/agents/*.md` as project agents, so designer/qa/reviewer/planner/
 security (and their twins) join the project's agent pipeline. A fresh project
@@ -119,6 +121,7 @@ go in the config's `permissions` array. Preview with
 | `--scope global\|project` | Install target. A fresh interactive `init` asks; otherwise default: the existing config's scope, else `global`. |
 | `--dir <path>` | Project directory for `--scope project` (default: cwd). |
 | `--set <agent>[.<field>]=<model>` | Set a model. `<field>` is `model`/`primary` (default) or `fallback`. An empty `fallback` (e.g. `--set qa.fallback=`) clears the twin, making the agent primary-only. Also accepts numeric fields: `--set planner.reportIntervalMinutes=<n>` (max minutes a planner quiet wait may run before its watchdog cuts it for a progress report), and `fallbackPolicy.<field>=<n>` with `<field>` = `maxRetries` / `retryDelaySeconds` / `stallTimeoutMinutes`. |
+| `--no-commands` | Skip installing the `/p*` shortcut commands (see [Shortcut commands](#shortcut-commands)). |
 | `--add-root <agent>=<dir>` | Add a modification directory (`modifyRoots`). Project-relative; `.` = whole project. Repeatable. |
 | `--config <file>` | Base JSON config to start from. |
 | `--yes`, `-y`, `--non-interactive` | Never prompt; use defaults / flags. |
@@ -408,8 +411,9 @@ goes.
   deadlines, and worker `finished:` lines — so until a `finished:`
   timestamp has been recorded it reports after every task transition
   instead. A watchdog never produces a user-facing message; on-demand
-  status is a read of `.opencode/plans/backlog.md` (the header carries
-  `state:`, `wake-at:`, and the in-flight set). The ETA starts count-based
+  status is `/pstatus` or a read of `.opencode/plans/backlog.md` (the
+  header carries `state:`, `wake-at:`, the holds, the eta, and the
+  in-flight set). The ETA starts count-based
   (`eta: pending` before the first timestamped completion) and gains
   wall-clock precision from rolling per-class duration means; shell-less
   workers (designer, reviewer) report without timestamps. For questions
@@ -426,8 +430,37 @@ goes.
   without prompts; `build`'s defaults allow workspace access, so this works
   without extra setup once `build` is launchable.
 
-### The security auditor (`security`)
+### Shortcut commands
 
+`init` also installs seven slash commands (a second artifact class, owned in
+the manifest like the agents; skip with `--no-commands`). Global:
+`<configDir>/commands/`. Project: `<proj>/.opencode/commands/`. Each command
+expands to a prompt in the current session; the main session then acts as the
+planner's parent using primitives it already has — the backlog file, one
+planner wake, and the watchdog automation. They are never timer sources: one
+user command licenses exactly one wake, one-shot, addressed to the planner's
+own session.
+
+| Command | What it does |
+|---|---|
+| `/pstatus` | Batch status, read-only: state, holds, in-flight workers (with OVERDUE marks), `wake-at`, watchdog due, budget left, ETA (the planner's last eta plus a recomputation from header facts), pending ask, lost-wake detection. Never wakes the planner. |
+| `/ppause` | Hold the batch: a `PAUSE` wake records `paused:` in the backlog header and the gate closes — nothing more is dispatched (workers in flight keep running, landings are still collected); watchdog automations are deleted. A pause does not spend budget. |
+| `/presume` | Continue after `/ppause`, recover a lost wake, or re-arm the watchdog — one `RESUME`/`WATCHDOG`/`ADOPT` wake with fresh UTC by branch; the budget end moves later by the pause length and in-flight deadlines are re-based. |
+| `/pstop` | Stop for good: a `STOP` wake records `stopped:` (terminal); the watchdog is deleted; in-flight workers finish on their own and are collected. |
+| `/psteer <message>` | One instruction mid-batch (decision, scope change, dropped task), absorbed on the planner's next wake. Never lifts a pause. |
+| `/pask [answer]` | Answer the planner's pending question (its `BLOCKED` `ask:` line). With no argument, shows the question and waits for yours. |
+| `/oa` | Install overview: roles, models, fallback twins, `modifyRoots`, report interval, and this command list. Read-only. |
+
+Notes: bare names like `/status` or `/resume` are shadowed by the TUI's
+built-in commands on V2, hence the short `p` prefix. `/pstatus` still costs a
+main-session model turn — a command is a prompt, not a zero-token read. The
+automation steps (watchdog arming/deletion) need a V2 build with the
+automation tools; on the pinned runtimes (V1 1.18.31, V2 2.0.16) the commands
+degrade to a direct re-invocation of the planner session. Holds travel with
+the backlog: a fresh parent session or a restart rehydrates them from the
+header, and `/presume` takes over from there.
+
+### The security auditor (`security`)
 `@security` is a read-only auditor for work as a whole — never per commit or
 diff (`reviewer` covers changes). It has two modes: a **code base audit**
 (attack surface, trust boundaries, authorization, injection, secrets,
@@ -464,10 +497,10 @@ brief).
 
 ## Scopes
 
-| Scope | Agents dir | Policy file | Config file |
-|---|---|---|---|
-| `global` (default) | `~/.config/opencode/agent` | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode-agents.json` |
-| `project` | `<project>/.opencode/agents` | `<project>/AGENTS.md` | `<project>/.opencode/opencode-agents.json` |
+| Scope | Agents dir | Commands dir | Policy file | Config file |
+|---|---|---|---|---|
+| `global` (default) | `~/.config/opencode/agent` | `~/.config/opencode/commands` | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode-agents.json` |
+| `project` | `<project>/.opencode/agents` | `<project>/.opencode/commands` | `<project>/AGENTS.md` | `<project>/.opencode/opencode-agents.json` |
 
 `$OPENCODE_CONFIG_DIR` overrides the global config dir; otherwise
 `$XDG_CONFIG_HOME/opencode` then `~/.config/opencode`.
@@ -497,8 +530,9 @@ its primary, since a provider-wide limit would then fail both.
 ## Uninstall
 
 `opencode-agents uninstall` removes the files it owns (tracked by hash in
-`<agentsDir>/.opencode-agents.manifest.json`), the `AGENTS.md` policy block, and
-`opencode-agents.json`. Files you edited after install are kept. Use
+`<agentsDir>/.opencode-agents.manifest.json`), the installed shortcut commands
+(`<commandsDir>/`, pruning the directory once drained), the `AGENTS.md` policy
+block, and `opencode-agents.json`. Files you edited after install are kept. Use
 `--keep-config` to retain the config.
 
 ## Security notes
@@ -522,7 +556,15 @@ its primary, since a provider-wide limit would then fail both.
   environment.
 
 ## Caveats
-
+- The shortcut commands are prompts, not code: each invocation costs a
+  main-session model turn, and their automation steps need a V2 build with the
+  automation tools (the pinned runtimes degrade to direct planner
+  re-invocation). Never put them on a timer — one command is one user-caused
+  wake, and a repeating trigger is exactly the tick chatter commit e454b15
+  banned. On the pinned runtimes, text typed after `/psteer` or `/pask` is
+  substituted before shell blocks are matched, so an argument containing
+  `` !`…` `` runs as a shell command outside the permission flow — keep shell
+  metacharacters out of command arguments.
 - OpenCode loads **only** `AGENTS.md` (V1 and V2); `instructions` entries are not
   resolved and `AGENTS.agents.md` here is a build-time template, not an
   auto-loaded file.
@@ -556,7 +598,7 @@ its primary, since a provider-wide limit would then fail both.
 
 ```bash
 npm install
-npm run gen            # regenerate src/generated/agents.ts from agents/*.md
+npm run gen            # regenerate src/generated/agents.ts and src/generated/commands.ts
 npm run gen:check      # fail if the generated module is stale
 npm run typecheck
 npm test
