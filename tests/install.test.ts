@@ -57,12 +57,13 @@ describe("install", () => {
     expect(second.policy).toBe("unchanged")
   })
 
-  it("installs the seven shortcut commands and the manifest commands section", () => {
+  it("installs the eight shortcut commands and the manifest commands section", () => {
     const { env } = globalEnv()
     const report = install({ config: defaultConfig("global"), env })
     expect(report.commands.map((c) => c.fileName).sort()).toEqual([
       "oa.md",
       "pask.md",
+      "pmatrix.md",
       "ppause.md",
       "presume.md",
       "pstatus.md",
@@ -329,7 +330,7 @@ describe("inspect", () => {
     const after = inspect({ config, env })
     expect(after.entries.every((e) => e.action === "unchanged")).toBe(true)
     expect(after.commandEntries.every((c) => c.action === "unchanged")).toBe(true)
-    expect(after.commandEntries).toHaveLength(7)
+    expect(after.commandEntries).toHaveLength(8)
     expect(after.policyPresent).toBe(true)
 
     // writeCommands: false hides the command entries and writes nothing.

@@ -85,7 +85,7 @@ check_files() { # check_files <service>
   fi
   # Shortcut commands (second artifact class) on both runtimes.
   clist=$($COMPOSE exec -T "$svc" sh -c 'ls /root/.config/opencode/commands 2>/dev/null' || true)
-  for c in oa.md pask.md ppause.md presume.md pstatus.md psteer.md pstop.md; do
+  for c in oa.md pask.md pmatrix.md ppause.md presume.md pstatus.md psteer.md pstop.md; do
     if printf '%s\n' "$clist" | grep -qx "$c"; then ok "$svc installed command $c"; else bad "$svc installed command $c"; fi
   done
   if $COMPOSE exec -T "$svc" grep -q '"commands"' /root/.config/opencode/agent/.opencode-agents.manifest.json 2>/dev/null; then

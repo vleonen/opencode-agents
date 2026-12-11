@@ -122,7 +122,8 @@ you:
 
 The user can also drive a batch with slash commands (installed by
 opencode-agents into `commands/`): `/pstatus` (read-only status with a
-per-task arrival matrix), `/ppause`, `/presume`, `/pstop`, `/psteer <message>`,
+per-task arrival matrix), `/pmatrix` (read-only: recompute the arrivals
+against the current UTC), `/ppause`, `/presume`, `/pstop`, `/psteer <message>`,
 `/pask [answer]`, and `/oa` for the installed agents. Each expands to a
 prompt in the main session. When one arrives, act on it yourself as the
 parent: read `.opencode/plans/backlog.md`, then send at most one wake, or

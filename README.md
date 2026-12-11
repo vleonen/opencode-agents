@@ -95,7 +95,7 @@ In a terminal it asks, in order:
    default — planner ships `.opencode/plans`).
 
 It then writes `<proj>/.opencode/opencode-agents.json`, installs the ten agent
-files into `<proj>/.opencode/agents/` plus the seven shortcut commands into
+files into `<proj>/.opencode/agents/` plus the eight shortcut commands into
 `<proj>/.opencode/commands/`, and merges the subagent policy (agent
 roles + model fallback) into `<proj>/AGENTS.md`. OpenCode discovers
 `.opencode/agents/*.md` as project agents, so designer/qa/reviewer/planner/
@@ -453,7 +453,7 @@ goes.
 
 ### Shortcut commands
 
-`init` also installs seven slash commands (a second artifact class, owned in
+`init` also installs eight slash commands (a second artifact class, owned in
 the manifest like the agents; skip with `--no-commands`). Global:
 `<configDir>/commands/`. Project: `<proj>/.opencode/commands/`. Each command
 expands to a prompt in the current session; the main session then acts as the
@@ -464,7 +464,8 @@ own session.
 
 | Command | What it does |
 |---|---|
-| `/pstatus` | Batch status, read-only: state, holds, a per-task arrival matrix (one line per unfinished task — status, step, ETA as a clock time with `PAST`/`OVERDUE` marks — plus the batch arrival and its freshness), in-flight workers, `wake-at`, watchdog due, budget left, pending ask, lost-wake detection. Recomputes arrivals from header facts against the current UTC and flags `recomputed now` where they moved. Never wakes the planner. |
+| `/pstatus` | Batch status, read-only, from the stored backlog estimates: state, holds, the per-task arrival matrix (one line per unfinished task — status, step, arrival clock time with `PAST`/`OVERDUE` marks — plus the batch arrival and its freshness), in-flight workers, `wake-at`, watchdog due, budget left, pending ask, lost-wake detection. Never wakes the planner. Kept terse on purpose: a status read should not carry a recipe. |
+| `/pmatrix` | Recompute the arrival matrix against the current UTC (the planner's own recipe, now in place of its clock anchor), flagging `recomputed now` where an arrival moved. Use when `/pstatus` looks stale. Read-only. |
 | `/ppause` | Hold the batch: a `PAUSE` wake records `paused:` in the backlog header and the gate closes — nothing more is dispatched (workers in flight keep running, landings are still collected); watchdog automations are deleted. A pause does not spend budget. |
 | `/presume` | Continue after `/ppause`, recover a lost wake, or re-arm the watchdog — one `RESUME`/`WATCHDOG`/`ADOPT` wake with fresh UTC by branch; the budget end moves later by the pause length and in-flight deadlines are re-based. |
 | `/pstop` | Stop for good: a `STOP` wake records `stopped:` (terminal); the watchdog is deleted; in-flight workers finish on their own and are collected. |
@@ -601,8 +602,8 @@ block, and `opencode-agents.json`. Files you edited after install are kept. Use
   them via a takeover dispatch (the planner dedupes re-delivered failure
   notifications by session-id, so the repeated errors are safe to ignore).
   Until then its backlog header may still carry a pre-arrival `eta:` (a
-  remaining duration); `/pstatus` labels it `legacy` and recomputes the
-  matrix from the header facts.
+  remaining duration); `/pstatus` labels it `legacy` and points to
+  `/pmatrix`, which recomputes the matrix from the header facts.
 - Each twin duplicates its primary's system prompt; edit both when prompts change
   (the manifest detects drift but does not sync it).
 - A planner batch mostly lives as long as the session that invoked it: a

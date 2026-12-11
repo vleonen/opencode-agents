@@ -446,6 +446,7 @@ describe("renderTemplates", () => {
       // Shortcut commands and holds in the parent rule.
       for (const phrase of [
         "/pstatus",
+        "/pmatrix",
         "/ppause",
         "/presume",
         "/pstop",

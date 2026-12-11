@@ -10,10 +10,11 @@ describe("commands", () => {
   const byName = (name: string): string =>
     COMMAND_TEMPLATES.find((c) => c.name === name)?.content ?? ""
 
-  it("ships exactly the seven shortcut commands", () => {
+  it("ships exactly the eight shortcut commands", () => {
     expect(COMMAND_TEMPLATES.map((c) => c.name).sort()).toEqual([
       "oa",
       "pask",
+      "pmatrix",
       "ppause",
       "presume",
       "pstatus",
@@ -37,28 +38,32 @@ describe("commands", () => {
   })
 
   it("passes the body lint: no placeholders, no @ tokens, exit-0 shell", () => {
-      const noArgumentCommands = ["oa", "pstatus", "ppause", "presume", "pstop"]
-      for (const c of COMMAND_TEMPLATES) {
-        expect(c.content).not.toContain("{{")
-        expect(c.content).not.toMatch(/@/)
-        // Shell blocks are single-line, POSIX, and actually exit 0.
-        const shellBlocks = [...c.content.matchAll(/!\[`([^`]*)`\]/g)].map((m) => m[1] ?? "")
-        for (const block of shellBlocks) {
-          expect(block).not.toContain("\n")
-          expect(block).not.toMatch(/\$ARGUMENTS|\$\d/)
-          expect(() => execFileSync("sh", ["-c", block], { stdio: "pipe" })).not.toThrow()
-        }
-        if (noArgumentCommands.includes(c.name)) {
-          expect(c.content).not.toContain("$ARGUMENTS")
-          expect(c.content).not.toMatch(/\$\d/)
-        }
+    const noArgumentCommands = ["oa", "pstatus", "pmatrix", "ppause", "presume", "pstop"]
+    for (const c of COMMAND_TEMPLATES) {
+      expect(c.content).not.toContain("{{")
+      expect(c.content).not.toMatch(/@/)
+      // Shell blocks are single-line, POSIX, and actually exit 0.
+      const shellBlocks = [...c.content.matchAll(/!`([^`]*)`/g)].map((m) => m[1] ?? "")
+      for (const block of shellBlocks) {
+        expect(block).not.toContain("\n")
+        expect(block).not.toMatch(/\$ARGUMENTS|\$\d/)
+        expect(() => execFileSync("sh", ["-c", block], { stdio: "pipe" })).not.toThrow()
       }
+      if (noArgumentCommands.includes(c.name)) {
+        expect(c.content).not.toContain("$ARGUMENTS")
+        expect(c.content).not.toMatch(/\$\d/)
+      }
+    }
     // Argument-bearing commands keep their placeholder outside shell blocks.
     for (const name of ["psteer", "pask"]) {
       const c = byName(name)
       expect(c).toContain("$ARGUMENTS")
-      const shellBlocks = [...c.matchAll(/!\[`([^`]*)`\]/g)].map((m) => m[1] ?? "")
+      const shellBlocks = [...c.matchAll(/!`([^`]*)`/g)].map((m) => m[1] ?? "")
       for (const block of shellBlocks) expect(block).not.toContain("$ARGUMENTS")
+    }
+    // Read-only commands say so in their description.
+    for (const name of ["pstatus", "pmatrix"]) {
+      expect(byName(name)).toContain("never wakes the planner")
     }
   })
 
@@ -81,6 +86,7 @@ describe("commands", () => {
     expect(byName("pstatus")).toContain("planner-watchdog-")
     expect(byName("pstatus")).toContain("automation.list()")
     expect(byName("pstatus")).toContain("eta: pending (no completed tasks yet)")
+    expect(byName("pstatus")).toContain("/pmatrix")
     expect(byName("ppause")).toContain("PAUSE — Current time is")
     expect(byName("presume")).toContain("RESUME — Current time is")
     expect(byName("presume")).toContain("WATCHDOG <")
@@ -97,8 +103,23 @@ describe("commands", () => {
     expect(byName("ppause")).toContain("a paused one-shot fires late")
     expect(byName("pstop")).toContain("Never pause them")
     // Read-only commands never wake anything.
-    expect(byName("pstatus")).not.toContain("wake that session")
-    expect(byName("oa")).not.toContain("wake that session")
+    for (const name of ["pstatus", "pmatrix", "oa"]) {
+      expect(byName(name)).not.toContain("wake that session")
+    }
+  })
+
+  it("stays terse: /pstatus stores, /pmatrix recomputes", () => {
+    // The reduction is the point of the split: the default status path must
+    // stay small, and the recipe is paid only when /pmatrix is invoked.
+    // Byte budgets are UTF-8 (the em dashes cost 3 bytes each).
+    expect(Buffer.byteLength(byName("pstatus"), "utf8")).toBeLessThanOrEqual(3500)
+    expect(Buffer.byteLength(byName("pmatrix"), "utf8")).toBeLessThanOrEqual(4200)
+    expect(byName("pstatus")).not.toContain("recomputed now")
+    expect(byName("pstatus")).toContain("run /pmatrix")
+    expect(byName("pstatus")).toContain("next report due by <wake-at>")
+    const pmatrix = byName("pmatrix").replace(/\s+/g, " ")
+    expect(pmatrix).toContain("recomputed now (planner: ~<time>)")
+    expect(pmatrix).toContain("recomputed from header facts")
   })
 
   it("pstatus reports arrivals, never durations", () => {
@@ -106,7 +127,6 @@ describe("commands", () => {
     for (const phrase of [
       "An ETA is an arrival",
       "Never report a remaining duration as the ETA",
-      "recomputed now",
       "PAST",
       "OVERDUE",
       "legacy (remaining duration",
@@ -118,12 +138,12 @@ describe("commands", () => {
     expect(flat).not.toContain("<estimate")
   })
 
-  it("mirrors the arrival recipe between the planner and /pstatus", () => {
+  it("mirrors the arrival recipe between the planner and /pmatrix", () => {
     const rendered = renderTemplates(defaultConfig("global"))
     const sources = ["planner.md", "planner-fallback.md"].map(
       (file) => rendered.find((r) => r.fileName === file)?.content ?? "",
     )
-    sources.push(byName("pstatus"))
+    sources.push(byName("pmatrix"))
     for (const content of sources) {
       const flat = content.replace(/\s+/g, " ")
       for (const phrase of [
