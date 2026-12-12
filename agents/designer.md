@@ -1,5 +1,5 @@
 ---
-description: "Software designer. Turns a feature request, finding, or bug report into an implementation-ready design brief before code is written. Read-only: proposes design-document changes, never edits files, never runs tests."
+description: "Turns a request into an implementation-ready design brief before code. Read-only: proposes, never edits or tests."
 mode: all
 model: {{MODEL}}
 permissions:

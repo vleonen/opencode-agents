@@ -59,6 +59,11 @@ export interface AgentsConfig {
    * reinstalling them on every server start.
    */
   commands?: boolean
+  /**
+   * Whether the on-demand skills are installed (default true). Persisted so
+   * a plugin heal honours a CLI `--no-skills` install.
+   */
+  skills?: boolean
 }
 
 /**
@@ -249,6 +254,7 @@ export function parseConfig(data: unknown): AgentsConfig | null {
   const version = typeof data.version === "number" && Number.isFinite(data.version) ? data.version : CONFIG_VERSION
   const config: AgentsConfig = { version, scope, agents, fallbackPolicy: parseFallbackPolicy(data.fallbackPolicy) }
   if (data.commands === false) config.commands = false
+  if (data.skills === false) config.skills = false
   return config
 }
 

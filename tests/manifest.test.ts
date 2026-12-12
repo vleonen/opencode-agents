@@ -29,6 +29,21 @@ describe("isSafeCommandName", () => {
   })
 })
 
+describe("manifest skills section", () => {
+  it("round-trips owned skills and drops unsafe keys", () => {
+    const dir = tmp()
+    const m = emptyManifest()
+    m.skills = { "planner-parent/SKILL.md": "abc" }
+    writeManifest(dir, m)
+    expect(readManifest(dir).skills).toEqual({ "planner-parent/SKILL.md": "abc" })
+
+    const bare = emptyManifest()
+    bare.skills = {}
+    writeManifest(dir, bare)
+    expect(readManifest(dir).skills).toBeUndefined()
+  })
+})
+
 describe("manifest commands section", () => {
   it("round-trips owned commands and omits the section when empty", () => {
     const dir = tmp()

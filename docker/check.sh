@@ -62,10 +62,21 @@ check_files() { # check_files <service>
   else
     bad "$svc planner wake grammar"
   fi
-  if $COMPOSE exec -T "$svc" grep -q 'WATCHDOG <' /root/.config/opencode/AGENTS.md 2>/dev/null; then
-    ok "$svc AGENTS.md planner watchdog rule"
+  if $COMPOSE exec -T "$svc" grep -q 'Never inject status' /root/.config/opencode/AGENTS.md 2>/dev/null \
+    && $COMPOSE exec -T "$svc" grep -q 'planner-parent' /root/.config/opencode/AGENTS.md 2>/dev/null; then
+    ok "$svc AGENTS.md planner stub invariants"
   else
-    bad "$svc AGENTS.md planner watchdog rule"
+    bad "$svc AGENTS.md planner stub invariants"
+  fi
+  if $COMPOSE exec -T "$svc" grep -q 'WATCHDOG <' /root/.config/opencode/skills/planner-parent/SKILL.md 2>/dev/null; then
+    ok "$svc planner-parent skill watchdog protocol"
+  else
+    bad "$svc planner-parent skill watchdog protocol"
+  fi
+  if $COMPOSE exec -T "$svc" grep -q '"skills"' /root/.config/opencode/agent/.opencode-agents.manifest.json 2>/dev/null; then
+    ok "$svc manifest skills section"
+  else
+    bad "$svc manifest skills section"
   fi
   if $COMPOSE exec -T "$svc" grep -q 'paused: none' /root/.config/opencode/agent/planner.md 2>/dev/null; then
     ok "$svc planner hold contract"
@@ -88,10 +99,29 @@ check_files() { # check_files <service>
   for c in oa.md pask.md pmatrix.md ppause.md presume.md pstatus.md psteer.md pstop.md; do
     if printf '%s\n' "$clist" | grep -qx "$c"; then ok "$svc installed command $c"; else bad "$svc installed command $c"; fi
   done
+  slist=$($COMPOSE exec -T "$svc" sh -c 'ls /root/.config/opencode/skills 2>/dev/null' || true)
+  for sk in planner-parent security-audit; do
+    if printf '%s\n' "$slist" | grep -qx "$sk"; then ok "$svc installed skill $sk"; else bad "$svc installed skill $sk"; fi
+  done
+  if $COMPOSE exec -T "$svc" grep -q 'autoinvoke: false' /root/.config/opencode/skills/planner-parent/SKILL.md 2>/dev/null; then
+    ok "$svc skill autoinvoke off"
+  else
+    bad "$svc skill autoinvoke off"
+  fi
   if $COMPOSE exec -T "$svc" grep -q '"commands"' /root/.config/opencode/agent/.opencode-agents.manifest.json 2>/dev/null; then
     ok "$svc manifest commands section"
   else
     bad "$svc manifest commands section"
+  fi
+  # On-demand driver skills (autoinvoke: false keeps them out of the model's list).
+  slist=$($COMPOSE exec -T "$svc" sh -c 'ls /root/.config/opencode/skills 2>/dev/null' || true)
+  for s in planner-parent security-audit; do
+    if printf '%s\n' "$slist" | grep -qx "$s"; then ok "$svc installed skill $s"; else bad "$svc installed skill $s"; fi
+  done
+  if $COMPOSE exec -T "$svc" grep -q 'autoinvoke: false' /root/.config/opencode/skills/planner-parent/SKILL.md 2>/dev/null; then
+    ok "$svc skill autoinvoke off"
+  else
+    bad "$svc skill autoinvoke off"
   fi
 }
 

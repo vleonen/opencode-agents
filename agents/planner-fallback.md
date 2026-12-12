@@ -1,5 +1,5 @@
 ---
-description: "Fallback twin of the `planner` agent. Use only when `planner` failed to complete because its model provider returned an error (quota/rate limit, insufficient balance, or model unavailable). Same planning and orchestration behavior, different model."
+description: "Fallback twin of `planner`. Provider errors only (429/quota/balance/unavailable)."
 mode: {{TWIN_MODE}}
 hidden: {{TWIN_HIDDEN}}
 model: {{FALLBACK_MODEL}}

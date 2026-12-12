@@ -88,6 +88,19 @@ describe("CLI", () => {
     )
     expect(noCommands.status).toBe(0)
     expect(noCommands.stdout).not.toContain("/pstatus")
+
+    // A fresh install with --no-skills writes no skills dir and persists the choice.
+    const fresh2 = tmp("opencode-agents-proj3-")
+    const noSkills = run(
+      ["init", "--non-interactive", "--scope", "project", "--dir", fresh2, "--no-skills"],
+      { OPENCODE_CONFIG_DIR: globalDir },
+    )
+    expect(noSkills.status).toBe(0)
+    expect(fs.existsSync(path.join(fresh2, ".opencode", "skills"))).toBe(false)
+    const persistedSkills = JSON.parse(
+      fs.readFileSync(path.join(fresh2, ".opencode", "opencode-agents.json"), "utf8"),
+    ) as { skills?: boolean }
+    expect(persistedSkills.skills).toBe(false)
     expect(fs.existsSync(path.join(fresh, ".opencode", "commands"))).toBe(false)
     const persisted = JSON.parse(
       fs.readFileSync(path.join(fresh, ".opencode", "opencode-agents.json"), "utf8"),

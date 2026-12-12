@@ -1,5 +1,5 @@
 ---
-description: "Fallback twin of the `security` agent. Use only when `security` failed to complete because its model provider returned an error (quota/rate limit, insufficient balance, or model unavailable). Same security review behavior, different model."
+description: "Fallback twin of `security`. Provider errors only (429/quota/balance/unavailable)."
 mode: {{TWIN_MODE}}
 hidden: {{TWIN_HIDDEN}}
 model: {{FALLBACK_MODEL}}

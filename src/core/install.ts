@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { COMMAND_TEMPLATES } from "../generated/commands"
+import { SKILL_TEMPLATES } from "../generated/skills"
 import { ROLES, type AgentsConfig } from "./config"
 import { mergePolicyFile, POLICY_BEGIN, stripPolicyFile } from "./docs"
 import { MANIFEST_NAME, readManifest, removeManifest, sha256, writeManifest } from "./manifest"
@@ -32,14 +33,19 @@ export interface InstallOptions {
   policyText?: string
   /** Install the shortcut commands (default true). */
   writeCommands?: boolean
+  /** Install the on-demand skills (default true). */
+  writeSkills?: boolean
 }
 
 export interface InstallReport {
   targets: Targets
   files: FileAction[]
   commands: FileAction[]
+  skills: FileAction[]
   /** Manifest command keys whose template is no longer shipped (left in place). */
   staleCommands: string[]
+  /** Manifest skill keys whose template is no longer shipped (left in place). */
+  staleSkills: string[]
   policy: "created" | "updated" | "unchanged" | "removed" | "noop"
   /** Owned `-fallback.md` twins whose role no longer has a fallback (left in place). */
   orphaned: string[]
@@ -61,7 +67,7 @@ interface FileDecision {
 }
 
 /**
- * The one install decision, shared by agent files and command files:
+ * The one install decision, shared by agent files, command files, and skill files:
  * create when absent; update when owned; adopt an identical unowned file
  * (record ownership without rewriting); overwrite an unowned file only
  * under --force; otherwise skip.
@@ -110,11 +116,13 @@ export function install(opts: InstallOptions): InstallReport {
   const rendered = renderTemplates(opts.config)
   const files: FileAction[] = []
   const commands: FileAction[] = []
+  const skills: FileAction[] = []
   const skipReason =
     "existing file is not owned by opencode-agents; use --force to overwrite or --adopt to take over an identical file"
   // Create directories lazily, so an all-skipped run leaves no stray directory.
   let dirReady = false
   let commandDirReady = false
+  let skillDirReady = false
   const ensureDir = (): void => {
     if (!dirReady) {
       fs.mkdirSync(targets.agentDir, { recursive: true })
@@ -126,6 +134,13 @@ export function install(opts: InstallOptions): InstallReport {
       fs.mkdirSync(targets.commandDir, { recursive: true })
       commandDirReady = true
     }
+  }
+  const ensureSkillDir = (relativeDir: string): void => {
+    if (!skillDirReady) {
+      fs.mkdirSync(targets.skillDir, { recursive: true })
+      skillDirReady = true
+    }
+    fs.mkdirSync(path.join(targets.skillDir, relativeDir), { recursive: true })
   }
 
   for (const r of rendered) {
@@ -171,8 +186,36 @@ export function install(opts: InstallOptions): InstallReport {
     else delete manifest.commands
   }
 
+  if (opts.writeSkills !== false) {
+    const skillHashes = manifest.skills ?? {}
+    for (const sk of SKILL_TEMPLATES) {
+      const target = path.join(targets.skillDir, sk.fileName)
+      const decision = decideFile({
+        target,
+        content: sk.content,
+        recordedHash: skillHashes[sk.fileName],
+        force: opts.force,
+        adopt: opts.adopt,
+        ensureDir: () => ensureSkillDir(path.dirname(sk.fileName)),
+        skipReason,
+      })
+      if (decision.write !== undefined) {
+        fs.writeFileSync(target, decision.write)
+      }
+      if (decision.recordHash !== undefined) {
+        skillHashes[sk.fileName] = decision.recordHash
+      }
+      skills.push({ fileName: sk.fileName, action: decision.action, ...(decision.reason ? { reason: decision.reason } : {}) })
+    }
+    if (Object.keys(skillHashes).length > 0) manifest.skills = skillHashes
+    else delete manifest.skills
+  }
+
   const staleCommands = Object.keys(manifest.commands ?? {}).filter(
     (name) => !COMMAND_TEMPLATES.some((c) => c.fileName === name),
+  )
+  const staleSkills = Object.keys(manifest.skills ?? {}).filter(
+    (name) => !SKILL_TEMPLATES.some((sk) => sk.fileName === name),
   )
 
   writeManifest(targets.agentDir, manifest)
@@ -192,7 +235,9 @@ export function install(opts: InstallOptions): InstallReport {
     targets,
     files,
     commands,
+    skills,
     staleCommands,
+    staleSkills,
     policy,
     orphaned: orphanedTwins(opts.config, targets.agentDir),
   }
@@ -209,12 +254,15 @@ export interface UninstallOptions {
   removeConfig?: boolean
   /** Remove the installed shortcut commands (default true). */
   removeCommands?: boolean
+  /** Remove the installed on-demand skills (default true). */
+  removeSkills?: boolean
 }
 
 export interface UninstallReport {
   targets: Targets
   files: FileAction[]
   commands: FileAction[]
+  skills: FileAction[]
   policy: "removed" | "noop"
   config: "removed" | "kept" | "absent"
 }
@@ -238,6 +286,7 @@ export function uninstall(opts: UninstallOptions): UninstallReport {
   const manifest = readManifest(targets.agentDir)
   const files: FileAction[] = []
   const commands: FileAction[] = []
+  const skills: FileAction[] = []
 
   for (const [fileName, recordedHash] of Object.entries(manifest.files)) {
     const target = path.join(targets.agentDir, fileName)
@@ -273,6 +322,28 @@ export function uninstall(opts: UninstallOptions): UninstallReport {
       /* still has (unowned) content — leave it */
     }
   }
+
+  if (opts.removeSkills !== false) {
+    for (const [name, recordedHash] of Object.entries(manifest.skills ?? {})) {
+      const target = path.join(targets.skillDir, name)
+      if (!fs.existsSync(target)) {
+        skills.push({ fileName: name, action: "kept", reason: "already absent" })
+        continue
+      }
+      if (sha256(fs.readFileSync(target, "utf8")) === recordedHash) {
+        fs.rmSync(target)
+        skills.push({ fileName: name, action: "removed" })
+      } else {
+        skills.push({ fileName: name, action: "kept", reason: "modified since install" })
+      }
+      pruneEmptyDirs(path.dirname(target), targets.skillDir)
+    }
+    try {
+      fs.rmdirSync(targets.skillDir)
+    } catch {
+      /* still has (unowned) content — leave it */
+    }
+  }
   removeManifest(targets.agentDir)
 
   const policy = opts.removePolicy !== false && stripPolicyFile(targets.agentsMdPath) ? "removed" : "noop"
@@ -287,7 +358,7 @@ export function uninstall(opts: UninstallOptions): UninstallReport {
     }
   }
 
-  return { targets, files, commands, policy, config }
+  return { targets, files, commands, skills, policy, config }
 }
 
 export interface InspectEntry {
@@ -302,6 +373,7 @@ export interface InspectReport {
   targets: Targets
   entries: InspectEntry[]
   commandEntries: InspectEntry[]
+  skillEntries: InspectEntry[]
   manifestPresent: boolean
   policyPresent: boolean
   /** Owned `-fallback.md` twins whose role no longer has a fallback (left in place). */
@@ -350,6 +422,20 @@ export function inspect(opts: InstallOptions): InspectReport {
           }
         })
 
+  const skillEntries: InspectEntry[] =
+    opts.writeSkills === false
+      ? []
+      : SKILL_TEMPLATES.map((sk) => {
+          const target = path.join(targets.skillDir, sk.fileName)
+          return {
+            fileName: sk.fileName,
+            target,
+            exists: fs.existsSync(target),
+            owned: (manifest.skills ?? {})[sk.fileName] !== undefined,
+            action: decide(target, sk.content, (manifest.skills ?? {})[sk.fileName]),
+          }
+        })
+
   const policyPresent =
     fs.existsSync(targets.agentsMdPath) && fs.readFileSync(targets.agentsMdPath, "utf8").includes(POLICY_BEGIN)
 
@@ -357,6 +443,7 @@ export function inspect(opts: InstallOptions): InspectReport {
     targets,
     entries,
     commandEntries,
+    skillEntries,
     manifestPresent: fs.existsSync(path.join(targets.agentDir, MANIFEST_NAME)),
     policyPresent,
     orphaned: orphanedTwins(opts.config, targets.agentDir),

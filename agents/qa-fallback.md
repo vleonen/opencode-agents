@@ -1,5 +1,5 @@
 ---
-description: "Fallback twin of the `qa` agent. Use only when `qa` failed to complete because its model provider returned an error (quota/rate limit, insufficient balance, or model unavailable). Same QA/benchmark behavior, different model."
+description: "Fallback twin of `qa`. Provider errors only (429/quota/balance/unavailable)."
 mode: {{TWIN_MODE}}
 hidden: {{TWIN_HIDDEN}}
 model: {{FALLBACK_MODEL}}

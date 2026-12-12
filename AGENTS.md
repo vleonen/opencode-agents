@@ -10,8 +10,9 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
 
 ## Source of truth and codegen
 
-- `agents/*.md` and `AGENTS.agents.md` are hand-edited templates.
-- `src/generated/agents.ts` and `src/generated/commands.ts` are **generated and
+- `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md` and `AGENTS.agents.md` are hand-edited templates.
+- `src/generated/agents.ts`, `src/generated/commands.ts` and
+  `src/generated/skills.ts` are **generated and
   committed** by `scripts/gen-agents.mjs` —
   never edit by hand.
 - After changing any template: `npm run gen`. `npm test` (via
@@ -75,7 +76,7 @@ Pure Node ESM, zero runtime deps, no CI. Node >= 20 (build targets `node20`).
 | `src/index.ts` | Plugin entrypoint — loaded **directly** by OpenCode, not bundled. |
 | `bin/init.ts` | CLI (`init` / `inspect` / `uninstall`); bundled to `dist/bin.mjs`. |
 | `src/core/` | Install/uninstall/inspect, scopes, config + CLI-input parse, policy render + merge, manifest, templates. |
-| `agents/`, `commands/`, `AGENTS.agents.md` | Template sources (see above). |
+| `agents/`, `commands/`, `skills/`, `AGENTS.agents.md` | Template sources (see above). |
 | `docker/` | Verification harnesses (not shipped). |
 | `tests/` | Vitest; each test isolates via a temp `OPENCODE_CONFIG_DIR`. |
 
@@ -98,7 +99,7 @@ via a factory so the arrays are never shared between roles.
 
 ```bash
 npm install
-npm run gen          # regenerate src/generated/agents.ts and src/generated/commands.ts
+npm run gen          # regenerate src/generated/agents.ts, commands.ts and skills.ts
 npm run gen:check    # fail if the generated module is stale
 npm run typecheck
 npm test             # vitest run
@@ -129,8 +130,10 @@ bash docker/check-visibility.sh  # twin mode/hidden behavior on v2
   `<agentDir>/.opencode-agents.manifest.json`. Unowned files are skipped unless
   `--force`; `--adopt` takes over byte-identical files; `uninstall` removes only files
   whose hash still matches, so user edits survive. Do not bypass the manifest.
-- Scopes: global = `<configDir>/agent` + `AGENTS.md` + `opencode-agents.json`;
-  project = `<proj>/.opencode/agents` + `<proj>/AGENTS.md` + `<proj>/.opencode/opencode-agents.json`.
+- Scopes: global = `<configDir>/agent` + `<configDir>/commands` + `<configDir>/skills` +
+  `AGENTS.md` + `opencode-agents.json`; project = `<proj>/.opencode/agents` +
+  `<proj>/.opencode/commands` + `<proj>/.opencode/skills` + `<proj>/AGENTS.md` +
+  `<proj>/.opencode/opencode-agents.json`.
   `configDir` resolves `$OPENCODE_CONFIG_DIR` → `$XDG_CONFIG_HOME/opencode` → `~/.config/opencode`.
 - The policy block is delimited by line-anchored `<!-- BEGIN opencode-agents -->`
   and `<!-- END opencode-agents -->` markers; `upsertPolicy`/`stripPolicy` must stay
@@ -152,6 +155,13 @@ bash docker/check-visibility.sh  # twin mode/hidden behavior on v2
   run as shell). Never use `@` file/agent tokens. Names are flat and short
   (`pstatus.md` → `/pstatus`): bare English names are shadowed by V2 TUI
   built-ins.
+- Skill templates (`skills/<id>/SKILL.md`) must set
+  `metadata.opencode/autoinvoke: false`: an on-demand driver skill adds zero
+  bytes to sessions that never use it, and staying out of `<available_skills>`
+  is the whole point of the policy-stub architecture. Skills are loaded by ID
+  on V2 (`skill({ id })`) and read as files on V1 — the policy stubs name both
+  paths. The planner protocol pins live in `tests/skills.test.ts`, not in the
+  policy assertions (the policy only pins the stub invariants).
 - `renderPolicy` always writes the agent-roles section (the agents are always
   installed) and appends the fallback section — split from `AGENTS.agents.md` at
   `<!-- fallback-section -->` — only when at least one role has a fallback.

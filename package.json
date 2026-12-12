@@ -16,6 +16,7 @@
     "src",
     "agents",
     "commands",
+    "skills",
     "AGENTS.agents.md",
     "README.md",
     "LICENSE"

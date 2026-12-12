@@ -1,5 +1,5 @@
 ---
-description: "Autonomous work planner. Plans multi-task batches for a stated budget (e.g. the next 4 hours), dispatches designer, build, qa, and reviewer subagents per task, and tracks progress in .opencode/plans/backlog.md. User-invoked only: launch it solely on an explicit user request."
+description: "Autonomous batch planner: plans a user goal and budget, dispatches designer/build/qa/reviewer, tracks .opencode/plans/backlog.md. User-invoked only."
 mode: all
 model: {{MODEL}}
 permissions:

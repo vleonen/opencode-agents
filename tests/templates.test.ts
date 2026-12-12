@@ -417,47 +417,50 @@ describe("renderTemplates", () => {
       }
     })
 
-    it("renders the state-driven parent rule", () => {
+    it("renders the stub parent rule pointing at the on-demand skill", () => {
       const policy = renderPolicy(defaultConfig("global"))
       const flat = policy.replace(/\s+/g, " ")
+      for (const phrase of [
+        "only when the user explicitly asks",
+        "load the parent-driver protocol first",
+        '`skill({ id: "planner-parent" })`',
+        "or its fallback twin",
+        '`skill({ id: "security-audit" })`',
+        "silent by design, not stalled",
+        "never apply a no-output stall timeout",
+        'Never inject status, heartbeat, or "tick" prompts into the main session',
+        "never an individual commit or diff",
+      ]) {
+        expect(flat).toContain(phrase)
+      }
+      // The detailed parent protocol moved into the on-demand skills.
       for (const phrase of [
         "do not resume it on this idle",
         "Arm its watchdog",
         "WATCHDOG <",
         "never to the main session",
-        "wake-at",
-        "ADOPT",
-        "is a wait, whatever its status token",
-        "silent by design, not stalled",
-        "cannot launch subagents",
+        "is a hold, whatever its status token",
+        "not a lost wake. `stopped:` is terminal",
+        "never schedule, repeat, or imitate a command",
+        "/pstatus",
+        "/ppause",
+        "dead letters",
+        "handle once, ignore the rest",
+        "must carry the current UTC time",
         "an arrival time",
         "never as a time remaining",
       ]) {
-        expect(flat).toContain(phrase)
-      }
-      for (const phrase of [
-        "immediately if its report lists dispatches in flight",
-        "re-invoke when its report lands",
-        "If a timed checkpoint is genuinely unavoidable",
-        "starts count-based",
-      ]) {
         expect(flat).not.toContain(phrase)
       }
-      // Shortcut commands and holds in the parent rule.
-      for (const phrase of [
-        "/pstatus",
-        "/pmatrix",
-        "/ppause",
-        "/presume",
-        "/pstop",
-        "/psteer <message>",
-        "/pask [answer]",
-        "is a hold, whatever its status token",
-        "never schedule, repeat, or imitate a command",
-        "not a lost wake. `stopped:` is terminal",
-      ]) {
-        expect(flat).toContain(phrase)
-      }
+    })
+
+    it("keeps the always-loaded context lean (byte budgets)", () => {
+      // Rank 1+2 acceptance: descriptions and the rendered policy stay small.
+      let descBytes = 0
+      for (const r of rendered) descBytes += Buffer.byteLength(r.content.match(/^description: .*$/m)?.[0] ?? "", "utf8")
+      expect(descBytes).toBeLessThanOrEqual(1100)
+      const policyBytes = Buffer.byteLength(renderPolicy(defaultConfig("global")), "utf8")
+      expect(policyBytes).toBeLessThanOrEqual(6000) // 4.9 KB stubs + rendered fallback rows/sentences
     })
 
     it("keeps the planner clockless and gated", () => {
@@ -560,16 +563,13 @@ describe("renderTemplates", () => {
     expect(policy).toContain("| `planner` | `planner-fallback` |")
     expect(policy).toContain("| `security` | `security-fallback` |")
     const flatPolicy = policy.replace(/\s+/g, " ")
-    expect(flatPolicy).toContain("dead letters")
-    expect(flatPolicy).toContain("nothing collected and nothing in flight")
-    expect(flatPolicy).toContain("from that rule only when no task can proceed")
-    expect(flatPolicy).toContain("overrun-confirmation or timestamp request")
-    expect(flatPolicy).toContain("must carry the current UTC time")
-    expect(flatPolicy).toContain("never via session tags or user-facing questions")
-    expect(flatPolicy).toContain("relaunch the slice through `general`")
-    expect(flatPolicy).toContain("survive the restart")
-    expect(flatPolicy).toContain("handle once, ignore the rest")
+    // The parent-driver details live in the planner-parent skill; the stub
+    // keeps only the always-on invariants.
     expect(flatPolicy).toContain('Never inject status, heartbeat, or "tick" prompts into the main session')
+    expect(flatPolicy).toContain("silent by design, not stalled")
+    expect(flatPolicy).toContain("load the parent-driver protocol")
+    expect(flatPolicy).not.toContain("dead letters")
+    expect(flatPolicy).not.toContain("relaunch the slice through `general`")
     expect(flatPolicy).not.toContain("an automation tick that re-sends the resume prompt")
     expect(policy).not.toContain("qa-fallback")
     expect(policy).not.toContain("{{")

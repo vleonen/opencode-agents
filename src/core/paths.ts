@@ -19,6 +19,8 @@ export interface Targets {
   configPath: string
   /** Directory the shortcut-command Markdown files are installed into. */
   commandDir: string
+  /** Root directory the on-demand skill directories are installed into. */
+  skillDir: string
 }
 
 function clean(v: string | undefined): string | undefined {
@@ -55,6 +57,7 @@ export function resolveTargets(opts: {
       agentsMdPath: path.join(opts.projectDir, "AGENTS.md"),
       configPath: path.join(base, "opencode-agents.json"),
       commandDir: path.join(base, "commands"),
+      skillDir: path.join(base, "skills"),
     }
   }
   const configDir = resolveGlobalConfigDir(opts.env ?? process.env, opts.homedir)
@@ -64,5 +67,6 @@ export function resolveTargets(opts: {
     agentsMdPath: path.join(configDir, "AGENTS.md"),
     configPath: path.join(configDir, "opencode-agents.json"),
     commandDir: path.join(configDir, "commands"),
+    skillDir: path.join(configDir, "skills"),
   }
 }

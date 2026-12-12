@@ -1,5 +1,5 @@
 ---
-description: "Security auditor. Read-only security review of a whole code base (attack surface, trust boundaries, authorization, injection, secrets, dependencies, configuration) or of a design document (security requirements, abuse cases, missing controls). Returns evidence-cited findings and a SECURITY-VERDICT. User-invoked only: launch it solely on an explicit user request, never for an individual commit or diff."
+description: "User-invoked read-only security auditor for code bases or design docs (SECURITY-VERDICT); never for an individual commit or diff."
 mode: all
 model: {{MODEL}}
 permissions:

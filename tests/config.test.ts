@@ -369,3 +369,13 @@ describe("config", () => {
     expect(configWarnings(c)).toEqual([])
   })
 })
+
+describe("config skills flag", () => {
+  it("parses skills: false and defaults to absent", () => {
+    const off = defaultConfig("global")
+    off.skills = false
+    expect(parseConfig(JSON.parse(JSON.stringify(off)))?.skills).toBe(false)
+    const on = defaultConfig("global")
+    expect(parseConfig(JSON.parse(JSON.stringify(on)))?.skills).toBeUndefined()
+  })
+})

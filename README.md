@@ -95,8 +95,9 @@ In a terminal it asks, in order:
    default — planner ships `.opencode/plans`).
 
 It then writes `<proj>/.opencode/opencode-agents.json`, installs the ten agent
-files into `<proj>/.opencode/agents/` plus the eight shortcut commands into
-`<proj>/.opencode/commands/`, and merges the subagent policy (agent
+files into `<proj>/.opencode/agents/`, the eight shortcut commands into
+`<proj>/.opencode/commands/`, the two on-demand driver skills into
+`<proj>/.opencode/skills/`, and merges the subagent policy (agent
 roles + model fallback) into `<proj>/AGENTS.md`. OpenCode discovers
 `.opencode/agents/*.md` as project agents, so designer/qa/reviewer/planner/
 security (and their twins) join the project's agent pipeline. A fresh project
@@ -517,12 +518,46 @@ brief).
 - **Model tier.** Strong, like designer/reviewer: security review is
   reasoning-heavy, and the audit runs only when you ask for it.
 
+### On-demand driver skills
+
+The detailed parent protocols are not part of the always-loaded policy: the
+`### planner` and `### security` sections in the installed `AGENTS.md` are
+short stubs (explicit-invocation guards, the `WAIT`-is-not-stalled
+exemption, and a load rule), and the full driving instructions ship as two
+on-demand skills — `planner-parent` (watchdog arming, holds, `ADOPT`
+recovery, the `/p*` command contract) and `security-audit` (map → parallel
+area audits → merge → verify). Both set `opencode/autoinvoke: false`, so
+they add **zero bytes** to sessions that never run the planner or an audit;
+the main session loads one by ID (`skill({ id: "planner-parent" })`) at the
+moment it matters, and V1 sessions read the installed `SKILL.md` directly.
+This keeps ~2,000 tokens off every request of every agent (the planner
+parent rule alone was 59% of the policy block) while paying for the
+protocol only when a batch is actually driven.
+- OpenCode loads **only** `AGENTS.md` (V1 and V2); `instructions` entries are not
+  resolved and `AGENTS.agents.md` here is a build-time template, not an
+  auto-loaded file.
+- Fallback is orchestrated via `AGENTS.md` guidance, not enforced by the
+  runtime, and applies **between** subagent launches (a plugin cannot swap the
+  model of an in-flight request).
+- One hop only: if the twin's provider is also exhausted, there is no third rung.
+- **Agent catalog after upgrades.** Changing agent files while OpenCode is
+  running (an upgrade, or a plugin heal with content changes) can make the
+  running server drop custom agents from its catalog: new launches fail with
+  `Agent not found` until restart. Restart OpenCode after upgrading agents
+  mid-campaign. Background workers of a failed planner keep running — collect
+  them via a takeover dispatch (the planner dedupes re-delivered failure
+  notifications by session-id, so the repeated errors are safe to ignore).
+  Until then its backlog header may still carry a pre-arrival `eta:` (a
+  remaining duration); `/pstatus` labels it `legacy` and points to
+  `/pmatrix`, which recomputes the matrix from the header facts.
+
+
 ## Scopes
 
-| Scope | Agents dir | Commands dir | Policy file | Config file |
-|---|---|---|---|---|
-| `global` (default) | `~/.config/opencode/agent` | `~/.config/opencode/commands` | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode-agents.json` |
-| `project` | `<project>/.opencode/agents` | `<project>/.opencode/commands` | `<project>/AGENTS.md` | `<project>/.opencode/opencode-agents.json` |
+| Scope | Agents dir | Commands dir | Skills dir | Policy file | Config file |
+|---|---|---|---|---|---|
+| `global` (default) | `~/.config/opencode/agent` | `~/.config/opencode/commands` | `~/.config/opencode/skills` | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode-agents.json` |
+| `project` | `<project>/.opencode/agents` | `<project>/.opencode/commands` | `<project>/.opencode/skills` | `<project>/AGENTS.md` | `<project>/.opencode/opencode-agents.json` |
 
 `$OPENCODE_CONFIG_DIR` overrides the global config dir; otherwise
 `$XDG_CONFIG_HOME/opencode` then `~/.config/opencode`.
@@ -553,7 +588,8 @@ its primary, since a provider-wide limit would then fail both.
 
 `opencode-agents uninstall` removes the files it owns (tracked by hash in
 `<agentsDir>/.opencode-agents.manifest.json`), the installed shortcut commands
-(`<commandsDir>/`, pruning the directory once drained), the `AGENTS.md` policy
+(`<commandsDir>/`, pruning the directory once drained), the on-demand skills
+(`<skillsDir>/`, same drain rule), the `AGENTS.md` policy
 block, and `opencode-agents.json`. Files you edited after install are kept. Use
 `--keep-config` to retain the config.
 
@@ -587,23 +623,7 @@ block, and `opencode-agents.json`. Files you edited after install are kept. Use
   substituted before shell blocks are matched, so an argument containing
   `` !`…` `` runs as a shell command outside the permission flow — keep shell
   metacharacters out of command arguments.
-- OpenCode loads **only** `AGENTS.md` (V1 and V2); `instructions` entries are not
-  resolved and `AGENTS.agents.md` here is a build-time template, not an
-  auto-loaded file.
-- Fallback is orchestrated via `AGENTS.md` guidance, not enforced by the
-  runtime, and applies **between** subagent launches (a plugin cannot swap the
-  model of an in-flight request).
-- One hop only: if the twin's provider is also exhausted, there is no third rung.
-- **Agent catalog after upgrades.** Changing agent files while OpenCode is
-  running (an upgrade, or a plugin heal with content changes) can make the
-  running server drop custom agents from its catalog: new launches fail with
-  `Agent not found` until restart. Restart OpenCode after upgrading agents
-  mid-campaign. Background workers of a failed planner keep running — collect
-  them via a takeover dispatch (the planner dedupes re-delivered failure
-  notifications by session-id, so the repeated errors are safe to ignore).
-  Until then its backlog header may still carry a pre-arrival `eta:` (a
-  remaining duration); `/pstatus` labels it `legacy` and points to
-  `/pmatrix`, which recomputes the matrix from the header facts.
+
 - Each twin duplicates its primary's system prompt; edit both when prompts change
   (the manifest detects drift but does not sync it).
 - A planner batch mostly lives as long as the session that invoked it: a

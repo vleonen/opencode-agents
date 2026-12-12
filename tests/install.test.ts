@@ -230,6 +230,50 @@ describe("uninstall", () => {
     expect(report.config).toBe("removed")
   })
 
+  it("installs the two on-demand skills, records them, and drains the skills dir", () => {
+    const { env } = globalEnv()
+    const report = install({ config: defaultConfig("global"), env })
+    expect(report.skills.map((sk) => sk.fileName).sort()).toEqual([
+      "planner-parent/SKILL.md",
+      "security-audit/SKILL.md",
+    ])
+    expect(report.skills.every((sk) => sk.action === "created")).toBe(true)
+
+    const t = resolveTargets({ scope: "global", env })
+    expect(fs.readFileSync(path.join(t.skillDir, "planner-parent", "SKILL.md"), "utf8")).toContain(
+      "opencode/autoinvoke: false",
+    )
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(t.agentDir, ".opencode-agents.manifest.json"), "utf8"),
+    ) as { skills?: Record<string, string> }
+    expect(Object.keys(manifest.skills ?? {}).sort()).toEqual([
+      "planner-parent/SKILL.md",
+      "security-audit/SKILL.md",
+    ])
+
+    const uninstalled = uninstall({ config: defaultConfig("global"), env })
+    expect(uninstalled.skills.every((sk) => sk.action === "removed")).toBe(true)
+    expect(fs.existsSync(t.skillDir)).toBe(false)
+  })
+
+  it("honors writeSkills: false and staleSkills reporting", () => {
+    const { env } = globalEnv()
+    const report = install({ config: defaultConfig("global"), env, writeSkills: false })
+    expect(report.skills).toHaveLength(0)
+    const t = resolveTargets({ scope: "global", env })
+    expect(fs.existsSync(t.skillDir)).toBe(false)
+
+    install({ config: defaultConfig("global"), env })
+    const manifestPath = path.join(t.agentDir, ".opencode-agents.manifest.json")
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      skills?: Record<string, string>
+    }
+    manifest.skills = { ...manifest.skills, "legacy/SKILL.md": "abc" }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+    const again = install({ config: defaultConfig("global"), env })
+    expect(again.staleSkills).toEqual(["legacy/SKILL.md"])
+  })
+
   it("removes owned commands, prunes the commands dir, and keeps edited ones", () => {
     const { env } = globalEnv()
     const config = defaultConfig("global")
@@ -292,6 +336,36 @@ describe("uninstall", () => {
     uninstall({ config, env })
     expect(fs.existsSync(path.join(t.commandDir, "planner", "deep.md"))).toBe(false)
     expect(fs.existsSync(t.commandDir)).toBe(false)
+  })
+
+  it("removes owned skills and drains the skills dir on uninstall", () => {
+    const { env } = globalEnv()
+    const config = defaultConfig("global")
+    install({ config, env })
+    const t = resolveTargets({ scope: "global", env })
+    writeConfig(t.configPath, config)
+    fs.mkdirSync(path.join(t.skillDir, "planner-parent"), { recursive: true })
+    fs.writeFileSync(path.join(t.skillDir, "planner-parent", "user.md"), "unowned\n")
+
+    const report = uninstall({ config, env })
+    expect(report.skills.find((sk) => sk.fileName === "planner-parent/SKILL.md")?.action).toBe("removed")
+    expect(report.skills.find((sk) => sk.fileName === "security-audit/SKILL.md")?.action).toBe("removed")
+    // The unowned file keeps its directory alive; the drain stops there.
+    expect(fs.existsSync(path.join(t.skillDir, "planner-parent", "user.md"))).toBe(true)
+    expect(fs.existsSync(path.join(t.skillDir, "security-audit"))).toBe(false)
+
+    const second = uninstall({ config, env })
+    expect(second.skills).toHaveLength(0)
+  })
+
+  it("keeps the skills on uninstall with removeSkills: false", () => {
+    const { env } = globalEnv()
+    const config = defaultConfig("global")
+    install({ config, env })
+    const t = resolveTargets({ scope: "global", env })
+    const report = uninstall({ config, env, removeSkills: false })
+    expect(report.skills).toHaveLength(0)
+    expect(fs.existsSync(path.join(t.skillDir, "pstatus.md").replace("pstatus.md", "planner-parent/SKILL.md"))).toBe(true)
   })
 
   it("keeps the commands on uninstall with removeCommands: false", () => {

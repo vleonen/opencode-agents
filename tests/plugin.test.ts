@@ -36,7 +36,27 @@ describe("plugin shell", () => {
       expect(typeof cleanup).toBe("function")
       expect(fs.existsSync(path.join(projectDir, ".opencode", "agents", "reviewer.md"))).toBe(true)
       expect(fs.existsSync(path.join(projectDir, ".opencode", "commands", "pstatus.md"))).toBe(true)
+      expect(
+        fs.existsSync(path.join(projectDir, ".opencode", "skills", "planner-parent", "SKILL.md")),
+      ).toBe(true)
       expect(fs.readFileSync(path.join(projectDir, "AGENTS.md"), "utf8")).toContain("opencode-agents")
+    })
+  })
+
+  it("V2 setup honors a persisted skills: false (no skill install on heal)", async () => {
+    const projectDir = tmp()
+    const cfgDir = tmp()
+    const config = defaultConfig("project")
+    config.skills = false
+    writeConfig(path.join(projectDir, ".opencode", "opencode-agents.json"), config)
+
+    await withConfigDir(cfgDir, async () => {
+      await plugin.setup({
+        location: { directory: projectDir },
+        model: { list: async () => [] },
+      })
+      expect(fs.existsSync(path.join(projectDir, ".opencode", "agents", "reviewer.md"))).toBe(true)
+      expect(fs.existsSync(path.join(projectDir, ".opencode", "skills"))).toBe(false)
     })
   })
 
